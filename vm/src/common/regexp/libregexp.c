@@ -2860,16 +2860,27 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size, const char 
        position. The compiler-generated search prefix is eleven bytes;
        all branches within the body are relative and move together.
        The bounded compiler proof accepts a body only when every path
-       requires line_start before changing the input position. */
-    if (!is_sticky && s->byte_code.size >= RE_HEADER_LEN + 14 &&
-        s->byte_code.buf[RE_HEADER_LEN + 11] == REOP_save_start &&
-        s->byte_code.buf[RE_HEADER_LEN + 12] == 0 &&
-        (s->byte_code.buf[RE_HEADER_LEN + 13] == REOP_line_start ||
-         re_has_mandatory_start(s->byte_code.buf + RE_HEADER_LEN + 13,
-                                s->byte_code.size - RE_HEADER_LEN - 13))) {
-        memmove(s->byte_code.buf + RE_HEADER_LEN, s->byte_code.buf + RE_HEADER_LEN + 11,
-                s->byte_code.size - RE_HEADER_LEN - 11);
-        s->byte_code.size -= 11;
+       requires line_start before changing the input position.
+
+       save_start carries a capture index operand. Derive the first body
+       opcode offset from its opcode width instead of hardcoding it: the
+       16-bit capture port widened the operand to two bytes, so the opcode
+       following save_start now sits at +11 + REOP_SAVE_START_SIZE, not at
+       +13. Reading the old offset saw the high byte of group zero (0) and
+       silently disabled the anchored fast path. */
+    {
+        const int save_start_off = RE_HEADER_LEN + 11;
+        const int save_arg_size = reopcode_info[REOP_save_start].size - 1;
+        const int next_off = save_start_off + 1 + save_arg_size;
+        if (!is_sticky && (size_t)s->byte_code.size >= (size_t)next_off + 1 &&
+            s->byte_code.buf[save_start_off] == REOP_save_start &&
+            get_u16(s->byte_code.buf + save_start_off + 1) == 0 &&
+            (s->byte_code.buf[next_off] == REOP_line_start ||
+             re_has_mandatory_start(s->byte_code.buf + next_off, s->byte_code.size - next_off))) {
+            memmove(s->byte_code.buf + RE_HEADER_LEN, s->byte_code.buf + save_start_off,
+                    s->byte_code.size - save_start_off);
+            s->byte_code.size -= 11;
+        }
     }
 
     register_count = compute_register_count(s->byte_code.buf, s->byte_code.size);

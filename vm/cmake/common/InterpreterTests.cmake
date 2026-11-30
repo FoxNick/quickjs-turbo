@@ -503,6 +503,24 @@ if((QJS_ENABLE_INTERP_FRAME OR QJS_BACKPORT_PORTABLE_REGEXP) AND NOT BUILD_SHARE
         target_compile_options(interpreter-test-regexp_literal PRIVATE -UNDEBUG)
     endif()
     add_test(NAME interpreter-regexp-literal-raw COMMAND interpreter-test-regexp_literal)
+    add_executable(interpreter-test-regexp_anchor_codegen
+                   tests/common/native_regexp_anchor_codegen.c)
+    target_link_libraries(interpreter-test-regexp_anchor_codegen PRIVATE qjs)
+    target_compile_features(interpreter-test-regexp_anchor_codegen PRIVATE c_std_11)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(interpreter-test-regexp_anchor_codegen PRIVATE -UNDEBUG)
+    elseif(WIN32)
+        target_compile_options(interpreter-test-regexp_anchor_codegen PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(interpreter-test-regexp_anchor_codegen PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME interpreter-regexp-anchor-codegen COMMAND interpreter-test-regexp_anchor_codegen)
+    set_tests_properties(
+        interpreter-regexp-anchor-codegen
+        PROPERTIES
+            ENVIRONMENT
+            "QJS_DISABLE_REGEXP_START_FILTER=1;QJS_DISABLE_REGEXP_LOOKAHEAD=1;QJS_DISABLE_REGEXP_WINDOW=1"
+    )
     add_executable(interpreter-test-regexp_compile_oom tests/common/native_regexp_compile_oom.c)
     target_link_libraries(interpreter-test-regexp_compile_oom PRIVATE qjs)
     target_compile_features(interpreter-test-regexp_compile_oom PRIVATE c_std_11)

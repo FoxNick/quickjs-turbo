@@ -302,8 +302,10 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
 #if defined(FRAME_RE_CBUF_TYPE) && FRAME_RE_CBUF_TYPE == 0
                 if ((int)val > 0 && cptr < cbuf_end) {
                     const uint8_t *probe = (opcode == REOP_split_next_first) ? pc : (pc + (int)val);
-                    if (probe + 2 < s->bytecode_end && probe[0] == REOP_save_start)
-                        probe += 2;
+                    /* save_start operand widened to 2 bytes; derive its size. */
+                    const int save_start_size = reopcode_info[REOP_save_start].size;
+                    if (probe + save_start_size < s->bytecode_end && probe[0] == REOP_save_start)
+                        probe += save_start_size;
                     if (probe + 3 <= s->bytecode_end && probe[0] == REOP_char) {
                         if (get_u16(probe + 1) != *cptr) {
                             if (opcode == REOP_split_next_first)
@@ -312,8 +314,9 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
                         }
                     }
                 } else if (opcode == REOP_split_goto_first && (int)val < 0 &&
-                           pc + 3 <= s->bytecode_end && pc[0] == REOP_save_end &&
-                           get_u16(pc + 1) < (uint32_t)s->capture_count && pc[3] == REOP_match) {
+                           pc + reopcode_info[REOP_save_end].size + 1 <= s->bytecode_end &&
+                           pc[0] == REOP_save_end && get_u16(pc + 1) < (uint32_t)s->capture_count &&
+                           pc[reopcode_info[REOP_save_end].size] == REOP_match) {
                     const uint8_t *target = pc + (int)val;
                     int handled = 0;
                     cptr = lre_greedy_tail_scan8(s, target, pc, cptr, cbuf_end, &handled);
