@@ -26,8 +26,24 @@ set(QJS_ANDROID_API
     "24"
     CACHE STRING "Minimum Android API level (NDK r26+ supports 24+)")
 
-set(_qjs_ndk_prebuilt "${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+# Resolve the host LLVM prebuilt directory by pattern instead of hardcoding the
+# host triple: the target is always AArch64, but the NDK host tool directory
+# varies by development machine. Keep this file architecture-neutral so the
+# one-way arm64 boundary stays clean.
 set(_qjs_android_target "aarch64-linux-android${QJS_ANDROID_API}")
+file(GLOB _qjs_ndk_prebuilt_bins "${ANDROID_NDK}/toolchains/llvm/prebuilt/*/bin")
+set(_qjs_ndk_prebuilt "")
+foreach(_qjs_ndk_bin IN LISTS _qjs_ndk_prebuilt_bins)
+    if(EXISTS "${_qjs_ndk_bin}/${_qjs_android_target}-clang")
+        set(_qjs_ndk_prebuilt "${_qjs_ndk_bin}")
+        break()
+    endif()
+endforeach()
+unset(_qjs_ndk_prebuilt_bins)
+unset(_qjs_ndk_bin)
+if(NOT _qjs_ndk_prebuilt)
+    message(FATAL_ERROR "Android NDK Clang (${_qjs_android_target}) not found under ${ANDROID_NDK}")
+endif()
 
 set(CMAKE_C_COMPILER
     "${_qjs_ndk_prebuilt}/${_qjs_android_target}-clang"
@@ -58,13 +74,11 @@ set(CMAKE_C_FLAGS_INIT "${CMAKE_C_FLAGS_INIT} -DQJS_FAST_INSTANCEOF_NO_DIRECT_DA
 # Because CMAKE_SYSTEM_NAME is presented as Linux, CMake's FindThreads probe
 # can misdetect and fall back to -lpthreads, which does not exist on Android.
 # Tell it the libc-provided-pthread fact explicitly.
-set(CMAKE_HAVE_LIBC_PTHREAD TRUE CACHE INTERNAL "bionic libc provides pthread")
+set(CMAKE_HAVE_LIBC_PTHREAD
+    TRUE
+    CACHE INTERNAL "bionic libc provides pthread")
 set(THREADS_PREFER_PTHREAD_FLAG FALSE)
 
 # Runtime tests need an Android device/emulator via adb or an explicit runner.
 # Compilation, the reviewed ABI contract and the generated VM are host-verifiable.
-list(
-    APPEND
-    CMAKE_TRY_COMPILE_PLATFORM_VARIABLES
-    ANDROID_NDK
-    QJS_ANDROID_API)
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES ANDROID_NDK QJS_ANDROID_API)

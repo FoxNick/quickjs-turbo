@@ -21,7 +21,9 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
    OR NOT _qjs_arm64_compiler_ok
    OR (NOT QJS_USE_PREGEN_ASM AND NOT CMAKE_GENERATOR STREQUAL "Ninja")
    OR CMAKE_VERSION VERSION_LESS 3.20)
-    set(frame_unavailable "LINUX_AARCH64 requires Linux LP64 (glibc/musl/bionic), GCC 13+ or Clang 16+, CMake 3.20+ and Ninja")
+    set(frame_unavailable
+        "LINUX_AARCH64 requires Linux LP64 (glibc/musl/bionic), GCC 13+ or Clang 16+, CMake 3.20+ and Ninja"
+    )
 elseif(
     BUILD_SHARED_LIBS
     OR QJS_BUILD_CLI_STATIC
