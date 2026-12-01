@@ -11,11 +11,11 @@ See the repository root [README](../README.md) for the project overview and embe
 
 ## Latest release measurement
 
-On Linux x86-64, v0.17.0-turbo.6 scored **2,342.2** on V8-v7, compared with **2,400.5** for Node v24.13.0 `--jitless` and **1,384.0** for Bellard QuickJS 2026-06-04. [Linux release benchmark](docs/architecture/x86/linux/BENCHMARK-turbo.6.md)
+On Linux x86-64, turbo.7 scored **2,375.2** on V8-v7, **0.63% above Node v24.13.0 --jitless** and **1.64× Bellard QuickJS 2026-06-04**. Node led on JetStream-17 body time (115.78 vs 131.37 ms). [Four-platform release benchmarks](docs/benchmarks/turbo.7/BENCHMARK-turbo.7.md)
 
 ## Getting Started
 
-All upstream files outside `vm/` stay untouched at the repository root. The
+The 19 pinned upstream source files at the repository root retain their original hashes. The
 product configuration (`-S vm`) automatically selects the native register-frame
 ASM VM on supported platforms via `-DQJS_FRAME_BACKEND=AUTO`:
 
@@ -31,6 +31,23 @@ Embedders can link `quickjs-turbo::qjs` (with local host-LTO isolation and
 `QJS_USE_PREGEN_ASM`. See [OPTIMIZATIONS.txt](docs/architecture/common/OPTIMIZATIONS.txt),
 [HYBRID-GC.txt](docs/architecture/common/HYBRID-GC.txt), and
 [ABI-AND-BASELINE-JIT.txt](docs/architecture/common/ABI-AND-BASELINE-JIT.txt).
+
+### Realm and RegExp compatibility
+
+With the default `QJS_REALM_ISOLATION=ON`, Promise reaction jobs use their
+handler's Realm and callbacks created by `JS_NewCFunctionData` use their
+creation context. Embedders that depend on the caller context can configure
+`-DQJS_REALM_ISOLATION=OFF`. A pre-generated bundle and its consumer must use
+the same setting. Released bundles predating this option use `OFF`.
+
+RegExp literals with up to 254 explicit capture groups retain their v29
+encoding and can be exchanged with earlier QuickJS-Turbo builds. Patterns
+with 255 to 65,535 groups use the extended representation and require an
+updated reader. Group zero represents the whole match in both formats.
+
+To list changes to pinned sources and native owners during a port, run
+`python vm/ci/guard_vm_integration.py --range main..HEAD`. Add `--check` to
+make protected-file changes fail the command.
 
 ### Windows x86-64 (`WIN_X86_64`)
 
@@ -52,7 +69,7 @@ bash vm/tools/x86/linux/build/product-linux.sh build/linux-native out/sdk-linux-
 QJS_EXPERIMENT_ALLOCATOR=512 ./out/sdk-linux-native/bin/qjs -e 'print(1 + 2)'
 ```
 
-See [LINUX-PORT.txt](docs/architecture/x86/linux/LINUX-PORT.txt), [LINUX-RELEASE.txt](docs/architecture/x86/linux/LINUX-RELEASE.txt), and the [current Linux benchmark](docs/architecture/x86/linux/BENCHMARK-turbo.6.md).
+See [LINUX-PORT.txt](docs/architecture/x86/linux/LINUX-PORT.txt), [LINUX-RELEASE.txt](docs/architecture/x86/linux/LINUX-RELEASE.txt), and the [current Linux benchmark](docs/benchmarks/turbo.7/linux-x86_64.md).
 
 ### macOS x86-64 (`MACOS_X86_64`)
 

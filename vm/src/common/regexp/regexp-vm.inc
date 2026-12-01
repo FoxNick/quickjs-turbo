@@ -150,6 +150,14 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
                 pc = sp[-3].ptr;
                 cptr = sp[-2].ptr;
                 type = sp[-1].bp.type;
+#if defined(FRAME_RE_CBUF_TYPE) && FRAME_RE_CBUF_TYPE == 0
+                /* The adjacent lower split stores the first position at sp[-5].
+                   Leave it to handle that last retry on the normal pop path. */
+                if (type == RE_EXEC_STATE_BYTE_RUN && cptr > sp[-5].ptr + 1) {
+                    sp[-2].ptr--;
+                    break;
+                }
+#endif
                 bp = s->stack_buf + sp[-1].bp.val;
                 sp -= 3;
                 if (type != RE_EXEC_STATE_LOOKAHEAD)
@@ -300,12 +308,56 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
                 val = get_u32(pc);
                 pc += 4;
 #if defined(FRAME_RE_CBUF_TYPE) && FRAME_RE_CBUF_TYPE == 0
+                /* Greedy byte class: SPLIT next, RANGE, GOTO back to this split.
+                   The lower frame holds the first retry position; an adjacent frame
+                   enumerates the rest in descending order. Both have ordinary
+                   split-frame layout so lookahead can discard them normally. */
+                if (opcode == REOP_split_next_first && val >= 12 && val <= 24 &&
+                    (size_t)(s->bytecode_end - pc) > val && pc[0] == REOP_range) {
+                    unsigned n = get_u16(pc + 1);
+                    const uint8_t *exit_pc = pc + val;
+                    if (val == 8 + 4 * n && exit_pc[-5] == REOP_goto &&
+                        get_u32(exit_pc - 4) == 0u - (val + 5)) {
+                        const uint8_t *first = cptr;
+                        while (cptr < cbuf_end) {
+                            unsigned i = 0;
+                            c = *cptr;
+                            while (i < n && c > get_u16(pc + 5 + 4 * i))
+                                i++;
+                            if (i == n || c < get_u16(pc + 3 + 4 * i))
+                                break;
+                            cptr++;
+                            if (lre_poll_timeout(s))
+                                return LRE_RET_TIMEOUT;
+                        }
+                        if (cptr != first) {
+                            int slots = cptr - first > 1 ? 6 : 3;
+                            CHECK_STACK_SPACE(slots);
+                            sp[0].ptr = (uint8_t *)exit_pc;
+                            sp[1].ptr = (uint8_t *)first;
+                            sp[2].bp.val = bp - s->stack_buf;
+                            sp[2].bp.type = RE_EXEC_STATE_SPLIT;
+                            sp += 3;
+                            bp = sp;
+                            if (cptr - first > 1) {
+                                sp[0].ptr = (uint8_t *)exit_pc;
+                                sp[1].ptr = (uint8_t *)(cptr - 1);
+                                sp[2].bp.val = bp - s->stack_buf;
+                                sp[2].bp.type = RE_EXEC_STATE_BYTE_RUN;
+                                sp += 3;
+                                bp = sp;
+                            }
+                        }
+                        if (lre_poll_timeout(s))
+                            return LRE_RET_TIMEOUT;
+                        pc = exit_pc;
+                        RE_VM_NEXT();
+                    }
+                }
                 if ((int)val > 0 && cptr < cbuf_end) {
                     const uint8_t *probe = (opcode == REOP_split_next_first) ? pc : (pc + (int)val);
-                    /* save_start operand widened to 2 bytes; derive its size. */
-                    const int save_start_size = reopcode_info[REOP_save_start].size;
-                    if (probe + save_start_size < s->bytecode_end && probe[0] == REOP_save_start)
-                        probe += save_start_size;
+                    if (probe + 2 < s->bytecode_end && probe[0] == REOP_save_start)
+                        probe += 2;
                     if (probe + 3 <= s->bytecode_end && probe[0] == REOP_char) {
                         if (get_u16(probe + 1) != *cptr) {
                             if (opcode == REOP_split_next_first)
@@ -314,9 +366,8 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
                         }
                     }
                 } else if (opcode == REOP_split_goto_first && (int)val < 0 &&
-                           pc + reopcode_info[REOP_save_end].size + 1 <= s->bytecode_end &&
-                           pc[0] == REOP_save_end && get_u16(pc + 1) < (uint32_t)s->capture_count &&
-                           pc[reopcode_info[REOP_save_end].size] == REOP_match) {
+                           pc + 3 <= s->bytecode_end && pc[0] == REOP_save_end &&
+                           pc[1] < (uint32_t)s->capture_count && pc[2] == REOP_match) {
                     const uint8_t *target = pc + (int)val;
                     int handled = 0;
                     cptr = lre_greedy_tail_scan8(s, target, pc, cptr, cbuf_end, &handled);
@@ -414,22 +465,35 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
             if (lre_is_space(c))
                 goto no_match;
             RE_VM_NEXT();
-            RE_VM_CASE(save_start)
-            RE_VM_CASE(save_end)
+            RE_VM_CASE(save_start16)
+            RE_VM_CASE(save_end16)
             val = get_u16(pc);
             pc += 2;
+            opcode = REOP_save_start + (opcode - REOP_save_start16);
+            goto save_capture;
+            RE_VM_CASE(save_start)
+            RE_VM_CASE(save_end)
+            val = *pc++;
+        save_capture:
             if (val >= (uint32_t)s->capture_count)
                 return LRE_RET_BYTECODE_ERROR;
             idx = 2 * val + opcode - REOP_save_start;
             SAVE_CAPTURE(idx, (uint8_t *)cptr);
             RE_VM_NEXT();
             RE_VM_CASE(save_reset)
+            RE_VM_CASE(save_reset16)
             {
                 uint32_t val2;
-                val = get_u16(pc);
-                val2 = get_u16(pc + 2);
-                pc += 4;
-                if (val2 >= (uint32_t)s->capture_count)
+                if (opcode == REOP_save_reset) {
+                    val = pc[0];
+                    val2 = pc[1];
+                    pc += 2;
+                } else {
+                    val = get_u16(pc);
+                    val2 = get_u16(pc + 2);
+                    pc += 4;
+                }
+                if (val > val2 || val2 >= (uint32_t)s->capture_count)
                     return LRE_RET_BYTECODE_ERROR;
                 CHECK_STACK_SPACE(2 * (val2 - val + 1));
                 while (val <= val2) {
@@ -558,6 +622,10 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
                     goto no_match;
             }
             RE_VM_NEXT();
+            RE_VM_CASE(back_reference16)
+            RE_VM_CASE(back_reference_i16)
+            RE_VM_CASE(backward_back_reference16)
+            RE_VM_CASE(backward_back_reference_i16)
             RE_VM_CASE(back_reference)
             RE_VM_CASE(back_reference_i)
             RE_VM_CASE(backward_back_reference)
@@ -568,13 +636,19 @@ static no_inline intptr_t FRAME_RE_EXEC_NAME(REExecContext *s, uint8_t **capture
                 uint32_t c1, c2;
                 int i, n;
 
-                n = get_u16(pc);
-                pc += 2;
+                bool wide = opcode >= REOP_back_reference16;
+                if (wide) {
+                    n = get_u16(pc);
+                    pc += 2;
+                    opcode = REOP_back_reference + (opcode - REOP_back_reference16);
+                } else {
+                    n = *pc++;
+                }
                 pc1 = pc;
-                pc += n * 2;
+                pc += wide ? n * 2 : n;
 
                 for (i = 0; i < n; i++) {
-                    val = get_u16(pc1 + i * 2);
+                    val = wide ? get_u16(pc1 + i * 2) : pc1[i];
                     if (val >= s->capture_count)
                         goto no_match;
                     cptr1_start = capture[2 * val];

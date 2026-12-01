@@ -33,12 +33,11 @@ option(QJS_TURBO_COROUTINE_SEGMENTS
 option(QJS_HYBRID_GC "Build hybrid reference counting with generational partial cycle collection"
        ${QJS_ENABLE_TURBO_CORE_OVERLAY})
 option(QJS_DEBUGGER "Build zero-overhead dev debugger overlay" OFF)
-# Realm-isolation overlay (promise reaction job realm + C data function realm).
-# Enabled by default: promise reaction jobs run in their handler's realm and C
-# data functions run in their owning realm. This changes the reviewed core
-# baseline and the CData caller-context contract; both are updated in lockstep
-# (check_debugger.py OFF_CORE_SHA256 and the class-host owner assertions).
-option(QJS_REALM_ISOLATION "Queue promise jobs and C data calls in their owning realm" ON)
+option(QJS_REALM_ISOLATION "Queue promise jobs and C data calls in their owning realm"
+       ${QJS_ENABLE_TURBO_CORE_OVERLAY})
+if(QJS_REALM_ISOLATION AND NOT QJS_ENABLE_TURBO_CORE_OVERLAY)
+    message(FATAL_ERROR "Realm isolation requires the declared core source overlay")
+endif()
 if(QJS_PROPERTY_IC AND NOT QJS_ENABLE_TURBO_CORE_OVERLAY)
     message(FATAL_ERROR "Property IC requires the declared core overlay")
 endif()
@@ -186,6 +185,8 @@ function(qjs_apply_declared_backports target)
                  "${CMAKE_CURRENT_SOURCE_DIR}/quickjs-turbo.h"
                  "${CMAKE_CURRENT_SOURCE_DIR}/quickjs-turbo-debug.h"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tools/common/backports/debugger.py"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/common/backports/realm_isolation.py"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/src/common/call/realm-isolation.inc"
                  "${CMAKE_CURRENT_SOURCE_DIR}/src/common/debug/debug-hooks.h"
                  "${CMAKE_CURRENT_SOURCE_DIR}/src/common/debug/debug-core.inc"
                  "${CMAKE_CURRENT_SOURCE_DIR}/src/common/debug/debug-heap.inc"

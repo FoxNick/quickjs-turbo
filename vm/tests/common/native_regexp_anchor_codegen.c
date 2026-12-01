@@ -36,9 +36,9 @@ static const uint8_t opcode_size[] = {
 #undef DEF
 };
 
-/* Public header layout: flags(u16) captures(u16) regs(u16) stack(u16) len(u32). */
-#define HDR_LEN 10
-#define HDR_BYTECODE_LEN 6
+/* Compact bytecode header: flags (u16), capture and register counts (u8), body length (u32). */
+#define HDR_LEN 8
+#define HDR_BYTECODE_LEN 4
 
 static uint8_t *compile(JSContext *ctx, const char *pat, int *length)
 {

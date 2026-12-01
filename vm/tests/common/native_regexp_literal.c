@@ -24,7 +24,7 @@ static uint8_t *compile(JSContext *ctx, const char *pattern, int flags, int *len
 {
     char error[128];
     uint8_t *code = lre_compile(length, error, sizeof(error), pattern, strlen(pattern), flags, ctx);
-    assert(code && !error[0] && *length > 26 && code[21] == OP_literal_hint);
+    assert(code && !error[0] && *length > 24 && code[19] == OP_literal_hint);
     assert(!lre_prepare_bytecode(code, *length, true));
     return code;
 }
@@ -49,19 +49,19 @@ static void raw_cases(JSContext *ctx)
         memcpy(copy, code, length);
         switch (mutation) {
         case 0:
-            put_u16(copy + 22, 0);
+            put_u16(copy + 20, 0);
             break;
         case 1:
-            put_u16(copy + 22, 3);
+            put_u16(copy + 20, 3);
             break;
         case 2:
-            copy[24] = 1;
+            copy[22] = 1;
             break;
         case 3:
-            copy[25] = 0;
+            copy[23] = 0;
             break;
         case 4:
-            copy[29] = OP_any;
+            copy[26] = OP_any;
             break;
         case 5:
             copy[0] |= LRE_FLAG_IGNORECASE;
@@ -70,10 +70,10 @@ static void raw_cases(JSContext *ctx)
             copy[2] = 2;
             break;
         case 7:
-            copy[4] = 1;
+            copy[3] = 1;
             break;
         case 8:
-            put_u32(copy + 17, 5);
+            put_u32(copy + 9, 5);
             break;
         case 9:
             copy[length - 1] = OP_any;
@@ -84,7 +84,7 @@ static void raw_cases(JSContext *ctx)
     }
     memcpy(copy, code, length);
     assert(!lre_prepare_bytecode(copy, length, false));
-    assert(copy[21] == OP_goto && !get_u32(copy + 22));
+    assert(copy[19] == OP_goto && !get_u32(copy + 20));
     assert(!lre_prepare_bytecode(copy, length, true));
     assert(lre_exec(capture, copy, bytes, 0, 7, 0, ctx) == 1);
     assert(capture[0] == bytes + 2 && capture[1] == bytes + 4);
@@ -96,16 +96,12 @@ static void raw_cases(JSContext *ctx)
     uint8_t *pages = VirtualAlloc(NULL, page * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     DWORD previous;
     assert(pages && VirtualProtect(pages + page, page, PAGE_NOACCESS, &previous));
-    /* The 16-bit capture port widened the header from 8 to 10 bytes. Keep the
-     * truncated *body* range identical to the original 8-byte-header test:
-     * start at 22 (body 12) and require body >= 16 for the exec check. */
-    for (int truncated = 22; truncated < length; truncated++) {
+    for (int truncated = 20; truncated < length; truncated++) {
         uint8_t *bad = pages + page - truncated;
         memcpy(bad, code, truncated);
-        /* RE_HEADER_BYTECODE_LEN is 6 and RE_HEADER_LEN is 10. */
-        put_u32(bad + 6, truncated - 10);
+        put_u32(bad + 4, truncated - 8);
         assert(lre_prepare_bytecode(bad, truncated, true) == -1);
-        if (truncated >= 26)
+        if (truncated >= 24)
             assert(lre_exec(capture, bad, bytes, 0, 7, 0, ctx) == LRE_RET_BYTECODE_ERROR);
         checks++;
     }

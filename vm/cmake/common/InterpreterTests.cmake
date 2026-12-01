@@ -19,6 +19,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
              COMMAND "${Python3_EXECUTABLE}" -B
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_target_runner.py")
 endif()
+add_executable(interpreter-test-realm_isolation tests/common/test_realm_isolation.c)
+target_link_libraries(interpreter-test-realm_isolation PRIVATE qjs)
+target_compile_definitions(interpreter-test-realm_isolation
+                           PRIVATE QJS_TEST_REALM_ISOLATION=$<BOOL:${QJS_REALM_ISOLATION}>)
+add_test(NAME interpreter-realm-isolation COMMAND interpreter-test-realm_isolation)
 add_executable(interpreter-test-wire_interop tests/common/wire_interop.c)
 target_link_libraries(interpreter-test-wire_interop PRIVATE qjs)
 set(qjs_wire_interop_file "${CMAKE_CURRENT_BINARY_DIR}/wire-interop-local.bin")
@@ -490,6 +495,11 @@ if(QJS_ENABLE_INTERP_FRAME OR QJS_BACKPORT_PORTABLE_REGEXP)
             ENVIRONMENT
             "QJS_DISABLE_INTERP_FRAME=1;QJS_DISABLE_INTERNAL_INTERP=1;QJS_DISABLE_REGISTER_INTERP=1"
     )
+endif()
+if(QJS_ENABLE_INTERP_FRAME OR QJS_BACKPORT_PORTABLE_REGEXP)
+    add_test(NAME interpreter-regexp-capture-width
+             COMMAND qjs_exe --std
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_regexp_capture_width.js")
 endif()
 if((QJS_ENABLE_INTERP_FRAME OR QJS_BACKPORT_PORTABLE_REGEXP) AND NOT BUILD_SHARED_LIBS)
     add_executable(interpreter-test-regexp_literal tests/common/native_regexp_literal.c)

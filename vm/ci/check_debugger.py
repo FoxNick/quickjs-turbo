@@ -20,7 +20,7 @@ CASES = {
 # Generated core from the reviewed d2e7f988 build with the realm-isolation
 # overlay enabled, excluding its absolute #line path. The realm overlay is a
 # default-on core change; this pin is its reviewed debugger-OFF baseline.
-OFF_CORE_SHA256 = "8d210638d6b4b64ffefcbab01cd909dcd68a048cb7d187a6c4d1501704385b00"
+OFF_CORE_SHA256 = "1d670b0a87f8c89cf5fe3f16ae922b8468a7c4153b15bd549297a7083bd9ada3"
 
 
 def main():

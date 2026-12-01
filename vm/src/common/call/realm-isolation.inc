@@ -28,3 +28,31 @@ static JSContext *js_promise_job_realm(JSContext *ctx, JSValueConst handler)
     }
     return realm;
 }
+
+static inline int js_enqueue_reaction(JSContext *ctx, JSJobFunc *job, JSValueConst *args)
+{
+    /* With one live context there is no other owner to resolve. */
+    if (likely(ctx->link.next == ctx->link.prev))
+        return JS_EnqueueJob(ctx, job, 5, args);
+    JSContext *realm = js_promise_job_realm(ctx, args[2]);
+    if (realm == ctx)
+        return JS_EnqueueJob(ctx, job, 5, args);
+
+    /* Queued jobs borrow their context pointer. A proxy handler may be
+       revoked before delivery. The intrinsic function prototype retains its
+       creation realm and is released along with the other job arguments. */
+    JSValue rooted[6];
+    memcpy(rooted, args, 5 * sizeof(*args));
+    rooted[5] = realm->function_proto;
+    return JS_EnqueueJob(realm, job, 6, rooted);
+}
+
+/* A fulfilled promise has no reaction list to populate. The queued job takes
+   its own references to the selected handler, capability and result. */
+static int js_enqueue_fulfilled_reaction(JSContext *ctx, JSJobFunc *job, JSValueConst handler,
+                                         JSValueConst *capability, JSValueConst result)
+{
+    JSValueConst args[5] = {capability[0], capability[1],
+                            JS_IsFunction(ctx, handler) ? handler : JS_UNDEFINED, JS_FALSE, result};
+    return js_enqueue_reaction(ctx, job, args);
+}

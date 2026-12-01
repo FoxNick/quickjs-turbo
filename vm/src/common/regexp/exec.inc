@@ -24,6 +24,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
+#include "src/common/regexp/regexp-header.h"
+
 static inline bool js_regexp_fast_read_last_index(JSValueConst this_val, int64_t *out)
 {
     JSObject *ro = JS_VALUE_GET_OBJ(this_val);
@@ -112,13 +114,13 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val, int argc, J
     }
 
     re_bytecode = str8(re->bytecode);
-    re_flags = lre_get_flags(re_bytecode);
+    re_flags = get_u16(re_bytecode + RE_HEADER_FLAGS);
     if ((re_flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) == 0) {
         last_index = 0;
     }
     str = JS_VALUE_GET_STRING(str_val);
-    capture_count = lre_get_capture_count(re_bytecode);
-    alloc_count = lre_get_alloc_count(re_bytecode);
+    capture_count = re_capture_count(re_bytecode);
+    alloc_count = 2 * capture_count + re_bytecode[RE_HEADER_REGISTER_COUNT];
     if (alloc_count > 0) {
         if (alloc_count <= (int)countof(small_capture)) {
             capture = small_capture;
@@ -211,7 +213,17 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val, int argc, J
                 if (match[0] && match[1]) {
                     int start = (match[0] - str_buf) >> shift;
                     int end = (match[1] - str_buf) >> shift;
-                    val = js_sub_string(ctx, str, start, end);
+                    /* For a plain literal, the source is often exactly the matched
+                       string. Compare the actual units before sharing its immutable value. */
+                    JSString *pattern = re->pattern;
+                    int length = end - start;
+                    if (i == 0 && length > 1 && length <= 64 && length != str->len && pattern &&
+                        pattern->len == length && pattern->is_wide_char == shift &&
+                        !memcmp(match[0], str8(pattern), (size_t)length << shift)) {
+                        val = js_dup(JS_MKPTR(JS_TAG_STRING, pattern));
+                    } else {
+                        val = js_sub_string(ctx, str, start, end);
+                    }
                     if (unlikely(JS_IsException(val)))
                         goto fail;
                 }
