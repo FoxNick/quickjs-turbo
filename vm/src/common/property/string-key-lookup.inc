@@ -67,9 +67,12 @@ static inline JSAtom js_find_existing_string_atom(JSRuntime *rt, JSString *str,
      * interned as an ordinary atom (atom_type == JS_ATOM_TYPE_STRING), e.g.
      * charAt()/string-index results in the native assembly VM; returning that
      * string atom would miss the tagged-int shape entry. Detect numeric
-     * strings first, regardless of atom_type, so both representations agree. */
-    if (str->len > 0 && !str->is_wide_char) {
-        uint8_t c0 = str8(str)[0];
+     * strings first, regardless of atom_type, so both representations agree.
+     * Read the leading code unit through string_get semantics so wide-char
+     * strings (digits stored as UTF-16) are detected too; is_num_string()
+     * already uses string_get() for the rest of the scan. */
+    if (str->len > 0) {
+        uint32_t c0 = str->is_wide_char ? str16(str)[0] : str8(str)[0];
         if (c0 >= '0' && c0 <= '9') {
             uint32_t n;
             if (is_num_string(&n, str) && n <= JS_ATOM_MAX_INT) {
