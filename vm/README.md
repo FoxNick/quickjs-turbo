@@ -11,7 +11,7 @@ See the repository root [README](../README.md) for the project overview and embe
 
 ## Latest release measurement
 
-On Linux x86-64, turbo.7 scored **2,375.2** on V8-v7, **0.63% above Node v24.13.0 --jitless** and **1.64× Bellard QuickJS 2026-06-04**. Node led on JetStream-17 body time (115.78 vs 131.37 ms). [Four-platform release benchmarks](docs/benchmarks/turbo.7/BENCHMARK-turbo.7.md)
+On Linux x86-64, turbo.8 scored **2,400.8** on V8-v7 (**+1.90% above Node v24.13.0 --jitless**, **1.65× Bellard QuickJS 2026-06-04**), and led Node `--jitless` on micro56 (**35.70** vs **38.44 ns/op**, **1.077×**). Node led on JetStream-17 body time (115.77 vs 129.88 ms). [Release SDKs (`v0.17.0-turbo.8`)](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.17.0-turbo.8) · [Four-platform release benchmarks](docs/benchmarks/turbo.8/BENCHMARK-turbo.8.md) · [Audit summary](docs/benchmarks/turbo.8/AUDIT-SUMMARY-turbo.8.md)
 
 ## Getting Started
 
@@ -69,7 +69,7 @@ bash vm/tools/x86/linux/build/product-linux.sh build/linux-native out/sdk-linux-
 QJS_EXPERIMENT_ALLOCATOR=512 ./out/sdk-linux-native/bin/qjs -e 'print(1 + 2)'
 ```
 
-See [LINUX-PORT.txt](docs/architecture/x86/linux/LINUX-PORT.txt), [LINUX-RELEASE.txt](docs/architecture/x86/linux/LINUX-RELEASE.txt), and the [current Linux benchmark](docs/benchmarks/turbo.7/linux-x86_64.md).
+See [LINUX-PORT.txt](docs/architecture/x86/linux/LINUX-PORT.txt), [LINUX-RELEASE.txt](docs/architecture/x86/linux/LINUX-RELEASE.txt), and the [current Linux benchmark](docs/benchmarks/turbo.8/linux-x86_64.md).
 
 ### macOS x86-64 (`MACOS_X86_64`)
 
@@ -91,7 +91,7 @@ See [LINUX-AARCH64-RELEASE.txt](docs/architecture/arm64/LINUX-AARCH64-RELEASE.tx
 
 ## Documentation Index
 
-- [Product Baseline](docs/architecture/common/PRODUCT-BASELINE.txt) · [ABI & Baseline JIT](docs/architecture/common/ABI-AND-BASELINE-JIT.txt) · [Build & Embed Guide](docs/architecture/common/BUILDING.txt) · [Directory Layout](docs/architecture/common/DIRECTORY-LAYOUT.txt)
+- [Product Baseline](docs/architecture/common/PRODUCT-BASELINE.txt) · [ABI & Baseline JIT](docs/architecture/common/ABI-AND-BASELINE-JIT.txt) · [Build & Embed Guide](docs/architecture/common/BUILDING.txt) · [CDP Inspector](docs/architecture/common/CDP-DEBUGGING.md) · [Directory Layout](docs/architecture/common/DIRECTORY-LAYOUT.txt)
 - [Documentation Index](docs/architecture/common/README.txt) · [Formatting & Contracts](docs/architecture/common/FORMAT.txt) · [Upstream Manual](../docs/docs/intro.md)
 
 ## Authors
