@@ -3317,7 +3317,7 @@ def main():
         "    if (!state->exception_pending && state->frame) {\n"
         "        unsigned char objkey_mode = atomic_load_explicit(&qjs_win64_obj_strkey_mode, memory_order_relaxed);\n"
         "        if (!objkey_mode)\n"
-        "            objkey_mode = getenv(\"QJS_DISABLE_OBJ_STRING_KEY_FAST\") ? 2 : 1,\n"
+        '            objkey_mode = getenv("QJS_DISABLE_OBJ_STRING_KEY_FAST") ? 2 : 1,\n'
         "                atomic_store_explicit(&qjs_win64_obj_strkey_mode, objkey_mode, memory_order_relaxed);\n"
         "        unsigned objkey_op = *state->pc;\n"
         "        if (objkey_mode == 1 &&\n"
@@ -3361,7 +3361,9 @@ def main():
         "    }\n"
         "#endif\n"
     )
-    slow_text = replace_once(slow_text, slow_anchor, objkey_dispatch, "Win64 obj-string-key slow dispatch")
+    slow_text = replace_once(
+        slow_text, slow_anchor, objkey_dispatch, "Win64 obj-string-key slow dispatch"
+    )
     slow_path.write_text(slow_text, encoding="utf-8", newline="\n")
     ops_text = (source / "src/common/call/quickjs-interpreter-ops.inc").read_text(encoding="utf-8")
     ops_anchor = "        CASE(OP_instanceof):\n            sf->cur_pc = pc;"
