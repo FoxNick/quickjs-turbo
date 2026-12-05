@@ -45,6 +45,18 @@ def _specialize_c_owners(source, output):
         raise ValueError(f"Expected 1 JS_LinuxLiteralEnter anchor, got {n_lit}")
     fast_ctor_inc = (source / "src/common/kernel/fast-construct.inc").read_text(encoding="utf-8")
     instof_inc = (source / "src/common/value/instanceof-fast.inc").read_text(encoding="utf-8")
+    # Clang (including the Android NDK toolchain) rejects __atomic_load_n() on a
+    # _Atomic-typed object, which GCC tolerates. The instanceof fast path reads
+    # the _Atomic mode field here; use the equivalent C11 spelling already used
+    # by the common slow-direct extractor so Clang-built targets compile without
+    # the QJS_FAST_INSTANCEOF_NO_DIRECT_DATA fallback.
+    instof_inc = _replace_exact(
+        instof_inc,
+        "__atomic_load_n(&JS_FrameSlowDirectData.mode, __ATOMIC_RELAXED)",
+        "atomic_load_explicit(&JS_FrameSlowDirectData.mode, memory_order_relaxed)",
+        1,
+        "instanceof _Atomic mode load (clang/NDK compatibility)",
+    )
     fg_inc = _tls_fast_inc(
         source,
         "src/common/property/fast-get-field.inc",
