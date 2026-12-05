@@ -73,7 +73,7 @@ cmake "${task_args[@]}"
 cmake --build "$task_build" --parallel "$task_jobs"
 
 # 4. Verify the effective backend is the native ARM64 backend.
-python3 - "$task_build/interpreter-backend.json" <<'PY'
+python3 - "$task_build/interpreter-backend.json" << 'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     d = json.load(f)
@@ -84,7 +84,7 @@ print("Verified effective backend:", eff)
 PY
 
 # 5. Statically verify the produced qjs is an AArch64 Android ELF.
-python3 - "$task_build/qjs" <<'PY'
+python3 - "$task_build/qjs" << 'PY'
 import struct, sys
 path = sys.argv[1]
 with open(path, "rb") as f:
@@ -104,8 +104,8 @@ if [[ -n "$task_adb" ]]; then
     if [[ -n "${QJS_ADB_SERIAL:-}" ]]; then
         task_device="$QJS_ADB_SERIAL"
     else
-        task_device=$("$task_adb" get-state 2>/dev/null >/dev/null && \
-            "$task_adb" devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}' || true)
+        task_device=$("$task_adb" get-state 2> /dev/null > /dev/null &&
+            "$task_adb" devices 2> /dev/null | awk 'NR>1 && $2=="device" {print $1; exit}' || true)
     fi
 fi
 
@@ -115,7 +115,7 @@ if [[ -n "$task_device" ]]; then
     "$task_adb" -s "$task_device" shell "mkdir -p $task_remote"
     for bin in qjs qjsc api-test; do
         if [[ -f "$task_build/$bin" ]]; then
-            "$task_adb" -s "$task_device" push "$task_build/$bin" "$task_remote/$bin" >/dev/null
+            "$task_adb" -s "$task_device" push "$task_build/$bin" "$task_remote/$bin" > /dev/null
             "$task_adb" -s "$task_device" shell "chmod +x $task_remote/$bin"
         fi
     done
