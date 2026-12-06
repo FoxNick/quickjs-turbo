@@ -35,12 +35,13 @@ Same-host Linux x86-64 comparison (**v0.17.0-turbo.9**, Ryzen 3 3300X, GCC 13.3)
 - **Compile memory**: **−45.8% to −54.0%** heap vs NG 0.17 (**−50.4% to −56.4%** vs Bellard)
 
 <details>
-<summary>All five measured platforms (Linux x86-64 / ARM64, Windows MSVC / MinGW, macOS x86-64)</summary>
+<summary>All six measured platforms (Linux x86-64 / ARM64, Android arm64-v8a, Windows MSVC / MinGW, macOS x86-64)</summary>
 
 | Platform | V8-v7<br>score&nbsp;↑ | micro56<br>ns/op&nbsp;↓ | JetStream-17<br>body&nbsp;ms&nbsp;↓ | V8&nbsp;RSS<br>peak&nbsp;MiB&nbsp;↓ |
 | --- | ---: | ---: | ---: | ---: |
 | Linux x86-64 | 2,376.5 | 36.08 | 127.30 | 171.8 |
 | Linux ARM64 | 1,364.4 | 57.35 | 204.57 | 172.5 |
+| Android `arm64-v8a` *(post-`turbo.9` dev `0c9dce8c`, Graviton2 static Bionic)* | 1,305.8 | 58.98 | 226.40 | 173.1 |
 | Windows x64 MSVC | 2,208.7 | 38.72 | 137.31 | 204.5 |
 | Windows x64 MinGW | 2,342.6 | 36.75 | 127.07 | 204.6 |
 | macOS x86-64 | 2,034.8 | 43.68 | 151.05 | 179.6 |
@@ -64,7 +65,7 @@ Post-compile heap (`new Function(src)` + `std.gc()`, Ryzen 3 3300X, CPU 2; `RssA
 - **Zero JIT, `0 RWX`** — Ahead-of-time native assembly VMs with full DWARF CFI, Win64 SEH, and CET-IBT support.
 - **100% `quickjs.h` Drop-In** — Unmodified QuickJS-NG `0.17.0` C API; optional `quickjs-turbo.h` for density & slab purging.
 - **Lean Memory** — Shared source slabs with atomic GC shrink and hybrid RC/cycle GC keep memory ~3× below Node.
-- **Cross-Platform** — Native backends on Linux x86-64/ARM64, Windows x64 (MSVC/MinGW), and Intel macOS; portable C fallback elsewhere.
+- **Cross-Platform** — Native backends on Linux x86-64/ARM64, Android `arm64-v8a`, Windows x64 (MSVC/MinGW), and Intel macOS; portable C fallback elsewhere.
 
 ## Quick Start
 
@@ -117,9 +118,10 @@ QJS_SetTurboDefaults(&opts);
 | --- | --- | --- |
 | Linux x86-64 | `LINUX_X86_64` | GCC 13/14+ (`glibc` / `musl`) |
 | Linux ARM64 | `LINUX_AARCH64` | GCC 13/14+ (`glibc` / `musl`) |
+| Android `arm64-v8a` | `ANDROID_ARM64` | Android NDK r26+/r27+ Clang + Bionic (`16 KB` aligned, zero `x18`) |
 | Windows x64 | `WIN_X86_64` | MSVC (`/MT` / `/MD`), `clang-cl`, MinGW GCC 13+ |
 | macOS x86-64 | `MACOS_X86_64` | Apple Clang 15+ |
-| macOS ARM64 & Sanitizers | `PORTABLE` | Clang / GCC / MSVC (`AUTO` fallback) |
+| Android `armeabi-v7a`/`x86_64`/`x86`, macOS ARM64 & Sanitizers | `PORTABLE` | Clang / GCC / MSVC (`AUTO` fallback) |
 
 ## Chrome DevTools Inspector
 

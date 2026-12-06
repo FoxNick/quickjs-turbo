@@ -154,11 +154,98 @@ def main():
     platforms = site["platforms"]
     check(
         set(platforms)
-        == {"linux-x86_64", "linux-aarch64", "win64-msvc", "win64-mingw", "macos-x86_64"},
+        == {
+            "linux-x86_64",
+            "linux-aarch64",
+            "android-arm64",
+            "win64-msvc",
+            "win64-mingw",
+            "macos-x86_64",
+        },
         "Missing measured platform",
     )
     for platform, panel in platforms.items():
         raw = read(root / panel["receipt"])
+        if platform == "android-arm64":
+            check(
+                raw.get("platform") == platform
+                and raw.get("base_release_tag") == tag
+                and raw.get("cohort") == f"post-{tag}-dev"
+                and bool(raw.get("source_commit"))
+                and raw["source_commit"] in panel["baselineLabel"],
+                f"{platform}: wrong dev snapshot cohort attribution",
+            )
+            check(
+                raw.get("excludes_node_jitless") is True and "node" not in raw["engines"],
+                f"{platform}: Android benchmark cohort must exclude Node --jitless",
+            )
+            report_link = os.path.relpath(panel["sourceDoc"], Path(report_path).parent).replace(
+                "\\", "/"
+            )
+            check(f"]({report_link})" in report, f"{platform}: missing platform report link")
+            v8_s = raw["suites"]["v8"]
+            micro_s = raw["suites"]["micro"]
+            jet_s = raw["suites"]["jetstream17"]
+            followup = raw["hybrid_gc_rss_followup"]
+            stats = {s["label"]: s for s in panel["headlineStats"]}
+            check(
+                stats["V8-v7 Score"]["value"] == f"{v8_s['android']['median_score']:,.1f}",
+                f"{platform}: V8-v7 headlineStat mismatch",
+            )
+            check(
+                stats["micro56 Geomean"]["value"]
+                == f"{micro_s['android']['micro56_geomean_ns']:.2f} ns",
+                f"{platform}: micro56 headlineStat mismatch",
+            )
+            check(
+                stats["JetStream-17"]["value"]
+                == f"{jet_s['android']['all_cases_geomean_ms']:.2f} ms",
+                f"{platform}: JetStream-17 headlineStat mismatch",
+            )
+            rss_stat = stats["V8 Peak / JS-17 Median RSS"]
+            check(
+                rss_stat["value"]
+                == f"{v8_s['android']['median_rss_mib']:.1f} / {jet_s['android']['median_rss_mib']:.1f} MiB",
+                f"{platform}: RSS headlineStat value mismatch",
+            )
+            check(
+                f"{jet_s['android']['max_rss_mib']:.1f} MiB" in rss_stat["sub"]
+                and f"{followup['after_peak_rss_mib']:.1f} MiB" in rss_stat["sub"]
+                and followup["source_commit"] in rss_stat["sub"],
+                f"{platform}: RSS headlineStat batch/followup sub mismatch",
+            )
+            for row in panel["v8SubtestBars"]:
+                name = row["name"]
+                check(row["turbo"] == v8_s["android"]["cases"][name], f"{platform}: v8/{name}")
+                check(
+                    row["portable"] == v8_s["android-portable"]["cases"][name],
+                    f"{platform}: v8/portable/{name}",
+                )
+                check(
+                    row["linuxArm64"] == v8_s["linux-aarch64"]["cases"][name],
+                    f"{platform}: v8/linuxArm64/{name}",
+                )
+                check(row["stock"] == v8_s["ng"]["cases"][name], f"{platform}: v8/stock/{name}")
+            check(len(panel["jetstream17"]["cases"]) == 17, f"{platform}: requires 17 JS cases")
+            for row in panel["jetstream17"]["cases"]:
+                name = row["name"]
+                check(row["turbo"] == jet_s["android"]["cases"][name], f"{platform}: jet/{name}")
+                check(
+                    row["portable"] == jet_s["android-portable"]["cases"][name],
+                    f"{platform}: jet/portable/{name}",
+                )
+                check(row["stock"] == jet_s["ng"]["cases"][name], f"{platform}: jet/stock/{name}")
+            check(
+                panel["jetstream17"]["summary"]["turboBodyMs"]
+                == jet_s["android"]["all_cases_geomean_ms"],
+                f"{platform}: turboBodyMs",
+            )
+            check(
+                panel["jetstream17"]["summary"]["stockBodyMs"]
+                == jet_s["ng"]["all_cases_geomean_ms"],
+                f"{platform}: stockBodyMs",
+            )
+            continue
         if platform == "macos-x86_64":
             check(
                 raw["tag"] == panel["baselineLabel"] == tag and raw["platform"] == platform,
@@ -292,7 +379,7 @@ def main():
                 f"{doc_name}: missing compiler-memory row for {name}",
             )
     print(
-        "Verified five platform cohorts, peer tables, compiler memory, history and per-workload charts."
+        "Verified six platform cohorts, peer tables, compiler memory, history and per-workload charts."
     )
 
 
