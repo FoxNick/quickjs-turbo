@@ -54,36 +54,42 @@ def detect_core_option(build_dir: Path, field: str) -> str:
     return "OFF"
 
 
-def detect_abi_js_string_size(generated_dir: Path) -> int | None:
-    """Read measured sizeof(JSString) from generated backend ABI receipts."""
+def detect_abi_layout(generated_dir: Path) -> tuple[int, int] | None:
+    """Return (pointer_size, sizeof_JSString) from generated backend ABI receipts."""
     for layout_path in sorted(generated_dir.rglob("layout.json")):
         data = json.loads(layout_path.read_text(encoding="utf-8"))
         sizes = data.get("sizes")
         if isinstance(sizes, dict) and isinstance(sizes.get("JSString"), int):
-            return sizes["JSString"]
+            ptr_size = data.get("pointer_size")
+            if not isinstance(ptr_size, int):
+                ptr_size = 4 if sizes.get("JSValue") == 8 else 8
+            return ptr_size, sizes["JSString"]
     for abi_hdr in sorted(generated_dir.rglob("interpreter-private-abi.h")):
-        m = re.search(
-            r"#define\s+QJS_ABI_SIZE_JSString\s+\(?(\d+)\)?",
-            abi_hdr.read_text(encoding="utf-8"),
-        )
+        text = abi_hdr.read_text(encoding="utf-8")
+        m = re.search(r"#define\s+QJS_ABI_SIZE_JSString\s+\(?(\d+)\)?", text)
         if m:
-            return int(m.group(1))
+            pm = re.search(r"#define\s+QJS_ABI_POINTER_SIZE\s+\(?(\d+)\)?", text)
+            ptr_size = int(pm.group(1)) if pm else 8
+            return ptr_size, int(m.group(1))
     return None
 
 
 def detect_debug_build(build_dir: Path) -> str:
-    """Detect effective Debug (ENABLE_DUMPS, 40 B JSString) vs Release (24 B) layout."""
+    """Detect effective Debug (ENABLE_DUMPS) vs Release (NDEBUG) JSString layout."""
     generated_dir = build_dir / "generated"
     if generated_dir.is_dir():
-        js_string_size = detect_abi_js_string_size(generated_dir)
-        if js_string_size is not None:
-            if js_string_size == 40:
+        abi_layout = detect_abi_layout(generated_dir)
+        if abi_layout is not None:
+            ptr_size, js_string_size = abi_layout
+            release_size, debug_size = (16, 24) if ptr_size == 4 else (24, 40)
+            if js_string_size == debug_size:
                 return "ON"
-            if js_string_size == 24:
+            if js_string_size == release_size:
                 return "OFF"
             raise RuntimeError(
-                f"Unexpected measured sizeof(JSString)={js_string_size} under {generated_dir}; "
-                "expected 24 (Release/NDEBUG) or 40 (Debug/ENABLE_DUMPS)"
+                f"Unexpected measured sizeof(JSString)={js_string_size} "
+                f"(pointer_size={ptr_size}) under {generated_dir}; "
+                f"expected {release_size} (Release/NDEBUG) or {debug_size} (Debug/ENABLE_DUMPS)"
             )
     cache = find_cmake_cache(build_dir)
     if cache is not None:
@@ -96,14 +102,28 @@ def detect_debug_build(build_dir: Path) -> str:
 
 def _load_macos_adapt_filter(
     effective: str, generated_dir: Path
-) -> tuple[set[str], dict[str, str]] | None:
-    """Return allowed (root_files, adapted_include_hashes) from MACOS-ADAPT.json when present."""
-    if effective != "MACOS_X86_64":
+) -> tuple[str, set[str], dict[str, str], set[str]] | None:
+    """Return allowed (subdir, root_files, adapted_include_hashes, foreign_subdirs) for effective."""
+    if not effective.startswith("MACOS_"):
         return None
-    adapt_path = generated_dir / "macos-native/MACOS-ADAPT.json"
-    if not adapt_path.is_file():
-        raise FileNotFoundError(f"Missing macOS adapt receipt: {adapt_path}")
-    adapt = json.loads(adapt_path.read_text(encoding="utf-8"))
+    expected_target = effective.lower().replace("_", "-", 1) + "-macho"
+    matches = []
+    foreign_subdirs: set[str] = set()
+    for candidate in sorted(generated_dir.glob("*/MACOS-ADAPT.json")):
+        data = json.loads(candidate.read_text(encoding="utf-8"))
+        if data.get("target") == expected_target:
+            matches.append((candidate, data))
+        else:
+            foreign_subdirs.add(candidate.parent.name)
+    if len(matches) != 1:
+        raise FileNotFoundError(
+            f"Expected unique generated/*/MACOS-ADAPT.json with target={expected_target!r} "
+            f"for {effective}, found {len(matches)}"
+        )
+    adapt_path, adapt = matches[0]
+    subdir = adapt_path.parent.name
+    if subdir != "macos-native":
+        foreign_subdirs.add("macos-abi")
     for field, expected_type in (
         ("c_files", dict),
         ("asm_files", dict),
@@ -126,7 +146,7 @@ def _load_macos_adapt_filter(
         **adapt["asm_files"],
         **adapt["adapted_include_files"],
     }
-    return allowed_root, expected_hashes
+    return subdir, allowed_root, expected_hashes, foreign_subdirs
 
 
 def export_bundle(source_root: Path, build_dir: Path, out_root: Path) -> Path:
@@ -163,15 +183,19 @@ def export_bundle(source_root: Path, build_dir: Path, out_root: Path) -> Path:
         if src.suffix not in INCLUDED_SUFFIXES:
             continue
         rel = src.relative_to(build_dir).as_posix()
-        if macos_filter is not None and rel.startswith("generated/macos-native/"):
-            allowed_root, expected_hashes = macos_filter
-            sub_rel = rel[len("generated/macos-native/") :]
-            if sub_rel.startswith("macos-inc/"):
-                if sub_rel not in expected_hashes:
-                    continue
-            elif "/" not in sub_rel and src.suffix != ".json":
-                if sub_rel not in allowed_root:
-                    continue
+        if macos_filter is not None:
+            subdir, allowed_root, expected_hashes, foreign_subdirs = macos_filter
+            gen_parts = rel.split("/")
+            if len(gen_parts) >= 2 and gen_parts[1] in foreign_subdirs:
+                continue
+            if rel.startswith(f"generated/{subdir}/"):
+                sub_rel = rel[len(f"generated/{subdir}/") :]
+                if sub_rel.startswith("macos-inc/"):
+                    if sub_rel not in expected_hashes:
+                        continue
+                elif "/" not in sub_rel and src.suffix != ".json":
+                    if sub_rel not in allowed_root:
+                        continue
         dst = bundle_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         raw = src.read_bytes()
@@ -182,9 +206,9 @@ def export_bundle(source_root: Path, build_dir: Path, out_root: Path) -> Path:
         files_manifest[rel] = hashlib.sha256(raw).hexdigest()
 
     if macos_filter is not None:
-        _, expected_hashes = macos_filter
+        subdir, _, expected_hashes, _ = macos_filter
         for sub_rel, expected_sha in sorted(expected_hashes.items()):
-            manifest_key = "generated/macos-native/" + sub_rel
+            manifest_key = f"generated/{subdir}/" + sub_rel
             actual_sha = files_manifest.get(manifest_key)
             if actual_sha != expected_sha:
                 raise RuntimeError(

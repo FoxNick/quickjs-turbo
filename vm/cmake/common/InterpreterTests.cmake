@@ -1005,6 +1005,23 @@ if(QJS_PROPERTY_IC)
                          PROPERTIES ENVIRONMENT "QJS_DISABLE_OWN_BYTECODE_TAIL=1")
 endif()
 
+add_test(NAME interpreter-string-key-numeric
+         COMMAND qjs_exe "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_string_key_numeric.js")
+add_test(NAME interpreter-string-key-numeric-c
+         COMMAND qjs_exe "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_string_key_numeric.js")
+set_tests_properties(
+    interpreter-string-key-numeric-c
+    PROPERTIES ENVIRONMENT "QJS_DISABLE_INTERP_FRAME=1;QJS_DISABLE_INTERNAL_INTERP=1")
+add_test(NAME interpreter-string-key-numeric-disabled
+         COMMAND qjs_exe "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_string_key_numeric.js")
+set_tests_properties(interpreter-string-key-numeric-disabled
+                     PROPERTIES ENVIRONMENT "QJS_DISABLE_STRING_KEY_FAST=1")
+set_tests_properties(
+    interpreter-string-key-numeric interpreter-string-key-numeric-c
+    interpreter-string-key-numeric-disabled
+    PROPERTIES PASS_REGULAR_EXPRESSION "STRING_KEY_NUMERIC_OK" FAIL_REGULAR_EXPRESSION
+               "FAIL|Error:|Assertion failed")
+
 add_test(NAME interpreter-p0-p2-opt
          COMMAND qjs_exe "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_vm_interp_p0_p2.js")
 add_test(NAME interpreter-bigint-boundaries
@@ -1200,3 +1217,47 @@ if(Python3_EXECUTABLE)
                              PROPERTIES PASS_REGULAR_EXPRESSION "BYTECODE_DUMP_BOUNDS_PASS")
     endif()
 endif()
+
+# Production stability suite (OOM sweep, memory soak, fault recovery, multi-thread,
+# bytecode round-trip, and standalone fuzz smoke harnesses).
+set(qjs_stability_targets
+    "stability-oom-sweep:tests/common/stability/test_oom_sweep.c:STABILITY_OOM_SWEEP_OK.*live=0 bytes=0"
+    "stability-soak-memory:tests/common/stability/test_soak_memory.c:STABILITY_SOAK_MEMORY_OK.*drift_pct=.*live=0 bytes=0"
+    "stability-fault-recovery:tests/common/stability/test_fault_recovery.c:STABILITY_FAULT_RECOVERY_OK.*live=0 bytes=0"
+    "stability-mt-runtime:tests/common/stability/test_mt_runtime.c:STABILITY_MT_RUNTIME_OK.*live=0 bytes=0"
+    "stability-bytecode-roundtrip:tests/common/stability/test_bytecode_roundtrip.c:STABILITY_BYTECODE_ROUNDTRIP_OK.*live=0 bytes=0"
+    "stability-fuzz-bytecode-read:tests/common/fuzzing/fuzz_bytecode_read.c:FUZZ_BYTECODE_READ_OK.*live=0 bytes=0"
+    "stability-fuzz-regexp-json:tests/common/fuzzing/fuzz_regexp_json.c:FUZZ_REGEXP_JSON_OK.*live=0 bytes=0"
+)
+foreach(entry IN LISTS qjs_stability_targets)
+    string(REPLACE ":" ";" parts "${entry}")
+    list(GET parts 0 st_name)
+    list(GET parts 1 st_src)
+    list(GET parts 2 st_regex)
+    add_executable("${st_name}" "${st_src}")
+    target_compile_features("${st_name}" PRIVATE c_std_11)
+    target_link_libraries("${st_name}" PRIVATE quickjs-turbo::qjs)
+    if(st_src MATCHES "^tests/common/fuzzing/")
+        target_compile_definitions("${st_name}" PRIVATE QJS_FUZZ_STANDALONE=1)
+    endif()
+    if(st_name STREQUAL "stability-mt-runtime"
+       AND UNIX
+       AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI")
+        find_package(Threads REQUIRED)
+        target_link_libraries("${st_name}" PRIVATE Threads::Threads)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
+        target_link_options("${st_name}" PRIVATE -Wl,-z,stack-size=1048576)
+    endif()
+    if(Python3_EXECUTABLE)
+        add_test(
+            NAME "${st_name}"
+            COMMAND
+                "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                --expect-regex "${st_regex}" -- ${CMAKE_CROSSCOMPILING_EMULATOR}
+                "$<TARGET_FILE:${st_name}>")
+    else()
+        add_test(NAME "${st_name}" COMMAND "${st_name}")
+    endif()
+endforeach()

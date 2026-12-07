@@ -3,7 +3,8 @@
 # ⚡ QuickJS-Turbo
 
 **`V8 --jitless` speed in a QuickJS-sized binary.**<br>
-Zero JIT · `0 RWX` · 100% `quickjs.h` drop-in on [QuickJS-NG](https://github.com/quickjs-ng/quickjs) `0.17.0`
+Zero JIT · `0 RWX` · 100% `quickjs.h` drop-in on [QuickJS-NG](https://github.com/quickjs-ng/quickjs) `0.17.0`<br>
+<sub>Focused on performance &amp; developer experience; ECMAScript standards &amp; compatibility track upstream QuickJS-NG directly.</sub>
 
 [![CI](https://github.com/rowanellis-113/quickjs-turbo/actions/workflows/ci.yml/badge.svg)](https://github.com/rowanellis-113/quickjs-turbo/actions/workflows/ci.yml)
 [![Test262](https://github.com/rowanellis-113/quickjs-turbo/actions/workflows/test262.yml/badge.svg)](https://github.com/rowanellis-113/quickjs-turbo/actions/workflows/test262.yml)
@@ -12,60 +13,131 @@ Zero JIT · `0 RWX` · 100% `quickjs.h` drop-in on [QuickJS-NG](https://github.c
 [![Benchmarks](https://img.shields.io/badge/benchmarks-perf--site-f59e0b)](https://rowanellis-113.github.io/quickjs-turbo/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Interactive Benchmarks](https://rowanellis-113.github.io/quickjs-turbo/#platforms) · [Quick Start](#quick-start) · [Release Guide](docs/docs/quickjs-turbo.md) · [Prebuilt SDKs (`v0.17.0-turbo.9`)](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.17.0-turbo.9)
+[Interactive Benchmarks](https://rowanellis-113.github.io/quickjs-turbo/#platforms) · [WebAssembly](#webassembly-wasm32_turbo) · [Quick Start](#quick-start) · [Release Guide](docs/docs/quickjs-turbo.md) · [SDKs (`v0.17.0-turbo.9`)](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.17.0-turbo.9)
 
 </div>
 
 ---
 
+> [!TIP]
+> Need an AI/untrusted JS sandbox? **[Capsid](https://github.com/rowanellis-113/capsid)** — OS-isolated, 8.5 ms cold, 730 workers / 2 GiB.
+
 ## Benchmarks
 
-Same-host Linux x86-64 comparison (**v0.17.0-turbo.9**, Ryzen 3 3300X, GCC 13.3):
-
-| Engine | V8-v7<br>score&nbsp;↑ | micro56<br>ns/op&nbsp;↓ | JetStream-17<br>body&nbsp;ms&nbsp;↓ | V8-v7&nbsp;RSS<br>peak&nbsp;MiB&nbsp;↓ |
-| --- | ---: | ---: | ---: | ---: |
-| QuickJS-Turbo (turbo.9) | 2,376.5 | 36.08 | 127.30 | 171.8 |
-| `Node v24.13.0 --jitless` | 2,359.9 | 38.55 | 116.93 | 463.5 |
-| Bellard QuickJS 2026-06-04 | 1,454.2 | 55.92 | 190.55 | 146.0 |
-| QuickJS-NG 0.17.0 | 1,152.2 | 63.03 | 223.86 | 154.6 |
-
-- **vs QuickJS-NG 0.17**: **2.06×** V8-v7 · **1.75×** micro56 · **1.76×** JetStream-17
-- **Web & JSON (vs NG)**: **1.73×–2.62×** Orders QPS · **10×–15×** mixed-`Date` JSON
-- **vs Node `--jitless`**: **+0.7%** V8-v7 · **1.07×** micro56 · **7/17** JetStream-17 · **2.7×** lower RSS
-- **Compile memory**: **−45.8% to −54.0%** heap vs NG 0.17 (**−50.4% to −56.4%** vs Bellard)
+<a href="https://rowanellis-113.github.io/quickjs-turbo/#platforms">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="vm/docs/architecture/common/assets/bench-native-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="vm/docs/architecture/common/assets/bench-native-light.svg" />
+    <img alt="QuickJS-Turbo v0.17.0-turbo.9 Linux x86-64 Benchmarks" src="vm/docs/architecture/common/assets/bench-native-dark.svg" width="100%" />
+  </picture>
+</a>
 
 <details>
-<summary>All six measured platforms (Linux x86-64 / ARM64, Android arm64-v8a, Windows MSVC / MinGW, macOS x86-64)</summary>
+<summary>Full benchmark numbers (Linux x86-64, all 8 platforms &amp; whole-bundle compile memory)</summary>
 
-| Platform | V8-v7<br>score&nbsp;↑ | micro56<br>ns/op&nbsp;↓ | JetStream-17<br>body&nbsp;ms&nbsp;↓ | V8&nbsp;RSS<br>peak&nbsp;MiB&nbsp;↓ |
+**Linux x86-64 (v0.17.0-turbo.9 · `80f3ca32`, Ryzen 3 3300X, GCC 13.3)**
+
+| Engine | V8-v7 ↑ | micro56 ↓ | JS-17 ms ↓ | RSS MiB ↓ |
 | --- | ---: | ---: | ---: | ---: |
-| Linux x86-64 | 2,376.5 | 36.08 | 127.30 | 171.8 |
-| Linux ARM64 | 1,364.4 | 57.35 | 204.57 | 172.5 |
-| Android `arm64-v8a` *(post-`turbo.9` dev `0c9dce8c`, Graviton2 static Bionic)* | 1,305.8 | 58.98 | 226.40 | 173.1 |
-| Windows x64 MSVC | 2,208.7 | 38.72 | 137.31 | 204.5 |
-| Windows x64 MinGW | 2,342.6 | 36.75 | 127.07 | 204.6 |
-| macOS x86-64 | 2,034.8 | 43.68 | 151.05 | 179.6 |
+| QuickJS-Turbo (turbo.9) | 2,374.4 | 35.99 | 128.66 | 172.0 |
+| `Node v24.13.0 --jitless` | 2,341.4 | 38.51 | 117.03 | 463.8 |
+| Bellard QuickJS 2026-06-04 | 1,440.1 | 55.72 | 190.60 | 146.0 |
+| QuickJS-NG 0.17.0 | 1,176.0 | 62.75 | 220.62 | 154.6 |
+
+**x86-64 — AMD Ryzen 3 3300X (CPU 2)**
+
+| Platform | V8-v7 ↑ | micro56 ↓ | JS-17 ms ↓ | RSS MiB ↓ | vs Node |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux x86-64 (GCC 13.3) | 2,374.4 | 35.99 | 128.66 | 172.0 | 101.4% |
+| Windows x64 MinGW (GCC 13.1) | 2,300.8 | 37.32 | 129.77 | 204.7 | 96.3% |
+| Windows x64 MSVC (19.50 `/MT`) | 2,208.7 | 38.72 | 137.31 | 204.5 | 93.4% |
+
+**ARM64 — AWS Graviton2 (CPU 1)**
+
+| Platform | V8-v7 ↑ | micro56 ↓ | JS-17 ms ↓ | RSS MiB ↓ | vs Peer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux ARM64 (GCC 13.4) | 1,352.2 | 57.52 | 205.29 | 173.0 | 98.3% Node |
+| Android arm64-v8a\* (Bionic) | 1,301.5 | 58.72 | 226.74 | 173.1 | 1.84× NG |
+
+**macOS x86-64 — Intel Core i5-7360U (MacBookPro14,1)**
+
+| Platform | V8-v7 ↑ | micro56 ↓ | JS-17 ms ↓ | RSS MiB ↓ | vs Node |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| macOS x86-64 (Clang 15.0) | 2,034.8 | 43.68 | 151.05 | 179.6 | 93.6% |
+
+**macOS ARM64 — Apple M1 (iMac21,2, P-core locked)**
+
+| Platform | V8-v7 ↑ | micro56 ↓ | JS-17 ms ↓ | RSS MiB ↓ | vs Node |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| macOS ARM64 (Clang 14.0) | 3,439.9 | 21.60 | 79.91 | 178.9 | 108.2% |
+
+<sub>\* `dev 80f3ca32` static Bionic on Graviton2 (16 KiB `PT_LOAD`, Hybrid GC RSS fix integrated) · WebAssembly (`wasm32`) numbers are in the WebAssembly section below.</sub>
+
+**Whole-bundle compile heap (Linux x86-64, post-`std.gc()`)**
+
+| Bundle | `turbo.9` ↓ | NG 0.17 | Bellard | vs NG / Bel |
+| --- | ---: | ---: | ---: | ---: |
+| `acorn.bundle.js` | **0.73 MiB** | 1.35 MiB | 1.47 MiB | **−45.8% / −50.4%** |
+| `prettier.bundle.js` | **2.45 MiB** | 4.82 MiB | 5.28 MiB | **−49.2% / −53.6%** |
+| `typescript-compiler.js` | **2.60 MiB** | 5.66 MiB | 5.97 MiB | **−54.0% / −56.4%** |
 
 </details>
 
-### Whole-Bundle Compile Memory (Linux x86-64)
-
-Post-compile heap (`new Function(src)` + `std.gc()`, Ryzen 3 3300X, CPU 2; `RssAnon` −34% to −51% vs NG · [raw data](vm/docs/benchmarks/turbo.9/compiler-memory-bundles.json)):
-
-| Bundle | `turbo.9`&nbsp;↓ | NG&nbsp;0.17 | Bellard | vs&nbsp;NG&nbsp;/&nbsp;Bellard |
-| --- | ---: | ---: | ---: | ---: |
-| `acorn.bundle.js` (253 KiB) | **0.73 MiB** | 1.35 MiB | 1.47 MiB | **−45.8% / −50.4%** |
-| `prettier.bundle.js` (597 KiB) | **2.45 MiB** | 4.82 MiB | 5.28 MiB | **−49.2% / −53.6%** |
-| `typescript-compiler.js` (1.2 MiB) | **2.60 MiB** | 5.66 MiB | 5.97 MiB | **−54.0% / −56.4%** |
-
 [Full turbo.9 report & hashes](vm/docs/benchmarks/turbo.9/BENCHMARK-turbo.9.md) · [Audit summary (21/21 CI + Test262)](vm/docs/benchmarks/turbo.9/AUDIT-SUMMARY-turbo.9.md) · [Interactive charts ↗](https://rowanellis-113.github.io/quickjs-turbo/#platforms)
+
+## WebAssembly (`WASM32_TURBO`)
+
+<a href="https://rowanellis-113.github.io/quickjs-turbo/#wasm">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="vm/docs/architecture/common/assets/bench-wasm-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="vm/docs/architecture/common/assets/bench-wasm-light.svg" />
+    <img alt="QuickJS-Turbo WASM32_TURBO WebAssembly Benchmarks" src="vm/docs/architecture/common/assets/bench-wasm-dark.svg" width="100%" />
+  </picture>
+</a>
+
+<details>
+<summary>Full WebAssembly numbers &amp; WASI build commands</summary>
+
+**AMD Ryzen 3 3300X (`80f3ca32`) · Node v24 / Wasmtime 48 · Size: `-Oz`+gz · Linear peak: V8 / JSON**
+
+| Engine | V8-v7 ↑ | JS-11 ms ↓ | Size KiB ↓ | Linear MiB ↓ |
+| --- | ---: | ---: | ---: | ---: |
+| **WASM32_TURBO** | **1,322.0 / 1,073.4** | **160.70 / 177.14** | **505.9** | **94.25 / 69.69** |
+| PORTABLE | 1,197.3 / 923.6 | 169.91 / 194.04 | 491.2 | 94.00 / 69.44 |
+| Bellard 260604 | 926.8 / 790.5 | 215.92 / 244.27 | 317.7\* | 126.88 / 66.88 |
+| QuickJS-NG 0.17 | 911.4 / 753.8 | 229.99 / 259.83 | 381.8 | 94.81 / 80.00 |
+
+```sh
+cmake -S . -B build/wasi -G Ninja -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK/share/cmake/wasi-sdk-p1.cmake" -DCMAKE_BUILD_TYPE=Release -DQJS_BUILD_CLI=ON
+cmake --build build/wasi --target qjs_exe --parallel
+# Disable tail-call hot core: -DQJS_WASM_TAILCALL=OFF (CMake) or -DQJS_WASM_TAILCALL=0 (C macro)
+```
+
+</details>
+
+[Architecture & build](vm/docs/architecture/wasm/WASM32-TURBO.md) · [WASI report & hashes](vm/docs/benchmarks/turbo.9/wasm32-wasi.md) · [Interactive charts ↗](https://rowanellis-113.github.io/quickjs-turbo/#wasm)
 
 ## Highlights
 
-- **Zero JIT, `0 RWX`** — Ahead-of-time native assembly VMs with full DWARF CFI, Win64 SEH, and CET-IBT support.
-- **100% `quickjs.h` Drop-In** — Unmodified QuickJS-NG `0.17.0` C API; optional `quickjs-turbo.h` for density & slab purging.
-- **Lean Memory** — Shared source slabs with atomic GC shrink and hybrid RC/cycle GC keep memory ~3× below Node.
-- **Cross-Platform** — Native backends on Linux x86-64/ARM64, Android `arm64-v8a`, Windows x64 (MSVC/MinGW), and Intel macOS; portable C fallback elsewhere.
+QuickJS-Turbo focuses on **performance and developer experience** — ECMAScript standards and language compatibility track upstream [QuickJS-NG](https://github.com/quickjs-ng/quickjs) directly.
+
+- **Zero JIT, `0 RWX`** — AOT native assembly VMs with DWARF CFI, Win64 SEH, and CET-IBT.
+- **Lean Memory** — Shared source slabs and hybrid GC keep memory ~3× below Node.
+- **Developer Experience** — 100% `quickjs.h` drop-in, Chrome DevTools / CDP inspector, and prebuilt SDKs across 8 targets.
+- **Low-Coupling Upstream Sync** — All Turbo code stays isolated in `vm/` over byte-identical QuickJS-NG root files, keeping upstream rebases fast and low-cost.
+
+## Platforms
+
+| Target | Arch | Backend | Toolchains |
+| --- | --- | --- | --- |
+| Linux | `x86-64` | `LINUX_X86_64` | GCC 13, Clang |
+| Linux | `ARM64` | `LINUX_AARCH64` | GCC 13, Clang |
+| Android | `arm64-v8a` | `ANDROID_ARM64` | NDK r26+ (CI: r29, Clang) |
+| Windows | `x64` | `WIN_X86_64` | MSVC (`/MD`, `/MT`), MinGW |
+| macOS | `x86-64` | `MACOS_X86_64` | Apple Clang |
+| macOS | `ARM64` | `MACOS_ARM64` | Apple Clang |
+| WebAssembly | `wasm32` | `WASM32_TURBO` | WASI SDK, Emscripten |
+| Other / Sanitizers | Any | `PORTABLE` | Automatic (`AUTO`) fallback |
 
 ## Quick Start
 
@@ -83,13 +155,14 @@ target_link_libraries(my_app PRIVATE quickjs-turbo::qjs)
 ```
 
 <details>
-<summary>Platform wrappers, static CRT (/MT), density API &amp; offline builds</summary>
+<summary>Platform wrappers, static CRT (/MT), density API &amp; offline Pregen builds</summary>
 
 ```sh
 # Full SDK wrappers
 bash vm/tools/x86/linux/build/product-linux.sh build/linux out/sdk
 bash vm/tools/arm64/build/product-linux-aarch64.sh build/arm64 out/sdk
 bash vm/tools/x86/macos/build/product-macos.sh build/macos-x86_64 out/sdk
+bash vm/tools/arm64/build/product-macos-arm64.sh build/macos-arm64 out/sdk
 
 # Windows static CRT (/MT, KERNEL32.dll only)
 cmake -S vm -B build/mt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
@@ -112,28 +185,21 @@ QJS_SetTurboDefaults(&opts);
 
 </details>
 
-## Platforms
-
-| Platform | Backend | Toolchains |
-| --- | --- | --- |
-| Linux x86-64 | `LINUX_X86_64` | GCC 13/14+ (`glibc` / `musl`) |
-| Linux ARM64 | `LINUX_AARCH64` | GCC 13/14+ (`glibc` / `musl`) |
-| Android `arm64-v8a` | `ANDROID_ARM64` | Android NDK r26+/r27+ Clang + Bionic (`16 KB` aligned, zero `x18`) |
-| Windows x64 | `WIN_X86_64` | MSVC (`/MT` / `/MD`), `clang-cl`, MinGW GCC 13+ |
-| macOS x86-64 | `MACOS_X86_64` | Apple Clang 15+ |
-| Android `armeabi-v7a`/`x86_64`/`x86`, macOS ARM64 & Sanitizers | `PORTABLE` | Clang / GCC / MSVC (`AUTO` fallback) |
-
 ## Chrome DevTools Inspector
 
 Off by default. Build with `-DQJS_DEBUGGER=ON`, run `qjs --inspect-brk app.js`, and attach Chrome DevTools ([guide](vm/docs/architecture/common/CDP-DEBUGGING.md)).
 
-![Chrome DevTools Inspector](vm/docs/architecture/common/assets/cdp-inspector.gif)
+![Chrome DevTools Inspector](vm/docs/architecture/common/assets/cdp-inspector.webp)
+
+## Documentation
+
+| Category | Guides |
+| --- | --- |
+| **Getting Started** | [Release Guide](docs/docs/quickjs-turbo.md) · [Build & Embed](vm/docs/architecture/common/BUILDING.md) · [Chrome DevTools / CDP](vm/docs/architecture/common/CDP-DEBUGGING.md) · [Upstream Manual](docs/docs/intro.md) |
+| **Platform Backends** | [Linux x86-64](vm/docs/architecture/x86/linux/LINUX-PORT.md) · [Linux ARM64](vm/docs/architecture/arm64/LINUX-AARCH64-RELEASE.md) · [Windows x64](vm/docs/architecture/x86/win64/WIN-X86-64.md) · [Apple CMake (macOS / iOS)](vm/docs/architecture/common/APPLE-CMAKE.md) · [macOS ARM64](vm/docs/architecture/arm64/MACOS-ARM64-RELEASE.md) · [macOS x86-64](vm/docs/architecture/x86/macos/MACOS-X86-64.md) · [Android NDK](vm/docs/architecture/common/ANDROID-NDK.md) · [WebAssembly (`WASM32_TURBO`)](vm/docs/architecture/wasm/WASM32-TURBO.md) |
+| **Architecture & Internals** | [Documentation Index](vm/docs/architecture/common/README.md) · [Optimizations](vm/docs/architecture/common/OPTIMIZATIONS.md) · [Hybrid GC & Memory](vm/docs/architecture/common/HYBRID-GC.md) · [ABI & Baseline JIT](vm/docs/architecture/common/ABI-AND-BASELINE-JIT.md) · [Directory Layout](vm/docs/architecture/common/DIRECTORY-LAYOUT.md) |
+| **Quality & Benchmarks** | [Benchmarks (`turbo.9`)](vm/docs/benchmarks/turbo.9/BENCHMARK-turbo.9.md) · [Audit Summary](vm/docs/benchmarks/turbo.9/AUDIT-SUMMARY-turbo.9.md) · [Product Baseline](vm/docs/architecture/common/PRODUCT-BASELINE.md) · [Optimization Fuzzing](vm/docs/architecture/common/OPTIMIZATION-TESTS.md) · [Formatting & Contracts](vm/docs/architecture/common/FORMAT.md) · [Engineering Policy](vm/AGENTS.md) |
 
 ---
-
-> [!TIP]
-> Need an AI or untrusted-code JS sandbox with OS isolation, quotas, and `fetch()`? See **[Capsid](https://github.com/rowanellis-113/capsid)** — built on QuickJS-Turbo.
-
-**Docs**: [Release Guide](docs/docs/quickjs-turbo.md) · [Build & Embed](vm/docs/architecture/common/BUILDING.txt) · [Architecture Index](vm/docs/architecture/common/README.txt) · [Optimizations](vm/docs/architecture/common/OPTIMIZATIONS.txt) · [Policy](vm/AGENTS.md)
 
 **License**: MIT ([`LICENSE`](LICENSE), [`vm/THIRD_PARTY_NOTICES.txt`](vm/THIRD_PARTY_NOTICES.txt)) — built on Fabrice Bellard, Charlie Gordon, and [QuickJS-NG](https://github.com/quickjs-ng/quickjs).

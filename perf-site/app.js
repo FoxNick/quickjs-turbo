@@ -41,6 +41,20 @@ void init_worker(void) {
     JS_PurgePropertyIC(rt);                 /* reclaim idle slabs */
 }`,
   },
+  {
+    id: "wasm",
+    label: "WASM32",
+    lang: "sh",
+    filename: "build-wasi.sh",
+    code: `# WASI Release build (AUTO selects WASM32_TURBO)
+cmake -S . -B build/wasi -G Ninja \\
+  -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK/share/cmake/wasi-sdk-p1.cmake" \\
+  -DCMAKE_BUILD_TYPE=Release -DQJS_BUILD_CLI=ON
+cmake --build build/wasi --target qjs_exe --parallel
+
+# Compile-time downgrade to PORTABLE (CMake or C macro):
+#   -DQJS_WASM_TAILCALL=OFF  or  -DCMAKE_C_FLAGS="-DQJS_WASM_TAILCALL=0"`,
+  },
 ];
 
 const PLATFORM_SHORT_LABELS = {
@@ -50,6 +64,8 @@ const PLATFORM_SHORT_LABELS = {
   "win64-msvc": "Win64 MSVC",
   "win64-mingw": "Win64 MinGW",
   "macos-x86_64": "macOS x86-64",
+  "macos-arm64": "macOS ARM64",
+  "wasm32-wasi": "WASM32 (WASI)",
 };
 
 let DATA = null;
@@ -103,15 +119,13 @@ function renderPeerSummary() {
   document.getElementById("kpi-turbo-rss").textContent =
     rss.turbo.toFixed(1) + " MiB";
   document.getElementById("kpi-node-rss").textContent =
-    `${(rss.node / rss.turbo).toFixed(1)}× lower than Node (${rss.node.toFixed(0)} MiB)`;
+    `${(rss.node / rss.turbo).toFixed(1)}× lower than Node`;
 
   const cm = DATA.compilerMemory;
   if (cm && cm.bundles.length) {
     const pcts = cm.bundles.map((b) => Math.abs(b.deltaVsNgPct));
-    const lo = Math.min(...pcts).toFixed(0);
     const hi = Math.max(...pcts).toFixed(0);
-    document.getElementById("kpi-compile-heap").textContent =
-      `−${lo}% to −${hi}%`;
+    document.getElementById("kpi-compile-heap").textContent = `Up to −${hi}%`;
     document.getElementById("kpi-compile-sub").textContent =
       "vs QuickJS-NG 0.17 · 0 RWX";
   } else {
@@ -135,7 +149,7 @@ function renderHero() {
   }
   const abiDocLink = document.getElementById("abi-doc-link");
   if (abiDocLink) {
-    abiDocLink.href = `https://github.com/rowanellis-113/quickjs-turbo/blob/${ref}/vm/docs/architecture/common/ABI-AND-BASELINE-JIT.txt`;
+    abiDocLink.href = `https://github.com/rowanellis-113/quickjs-turbo/blob/${ref}/vm/docs/architecture/common/ABI-AND-BASELINE-JIT.md`;
   }
   const footerAuditLink = document.getElementById("footer-audit-link");
   if (footerAuditLink) {
@@ -238,7 +252,7 @@ function renderV8SubtestChart(p, peer) {
   const allLabels = {
     node: "Node --jitless",
     bellard: "Bellard",
-    portable: "Android Portable",
+    portable: p.portableLabel || "Android Portable",
     linuxArm64: "Linux ARM64",
     stock: "Stock NG",
   };
@@ -303,7 +317,9 @@ function renderJetStreamCard(js) {
   const s = js.summary;
   const hasV8 = Number.isFinite(s.v8BodyMs);
   const hasBellard = Number.isFinite(s.bellardBodyMs);
-  const hasPortable = !hasBellard && Number.isFinite(s.portableBodyMs);
+  const hasPortable = Number.isFinite(s.portableBodyMs);
+  const portableLabel = js.portableLabel || "Android Portable";
+  const caseCount = js.cases.length;
 
   const topCases = js.cases
     .filter((c) => Number.isFinite(c.stock))
@@ -368,7 +384,7 @@ function renderJetStreamCard(js) {
       <div class="js17-highlights">${highlightTiles}</div>
       <details class="compact-details">
         <summary>
-          <span>All 17 JetStream workloads (geomean ${s.turboBodyMs.toFixed(1)} ms vs ${s.stockBodyMs === null ? "incomplete NG cohort" : s.stockBodyMs.toFixed(1) + " ms NG"})</span>
+          <span>All ${caseCount} JetStream workloads (geomean ${s.turboBodyMs.toFixed(1)} ms vs ${s.stockBodyMs === null ? "incomplete NG cohort" : s.stockBodyMs.toFixed(1) + " ms NG"})</span>
           <span class="mono details-hint">Expand ▾</span>
         </summary>
         <div class="table-wrap" style="border:none; border-radius:0; box-shadow:none">
@@ -378,7 +394,7 @@ function renderJetStreamCard(js) {
                 <th>Workload (ms ↓)</th>
                 <th class="num">NG 0.17</th>
                 ${hasBellard ? `<th class="num">Bellard</th>` : ""}
-                ${hasPortable ? `<th class="num">Android Portable</th>` : ""}
+                ${hasPortable ? `<th class="num">${portableLabel}</th>` : ""}
                 <th class="num">Turbo</th>
                 ${hasV8 ? `<th class="num">Node --jitless</th>` : ""}
                 <th class="num">vs NG</th>
@@ -390,7 +406,7 @@ function renderJetStreamCard(js) {
             <tbody>
               ${rows}
               <tr class="js17-geomean-row">
-                <td><strong>17-Case Geomean</strong></td>
+                <td><strong>${caseCount}-Case Geomean</strong></td>
                 <td class="num"><strong>${s.stockBodyMs?.toFixed(1) ?? "—"}</strong></td>
                 ${hasBellard ? `<td class="num"><strong>${s.bellardBodyMs.toFixed(1)}</strong></td>` : ""}
                 ${hasPortable ? `<td class="num"><strong>${s.portableBodyMs.toFixed(1)}</strong></td>` : ""}
@@ -406,6 +422,131 @@ function renderJetStreamCard(js) {
         </div>
       </details>
     </div>`;
+}
+
+function renderWasmFootprintCard(fp) {
+  if (!fp) return "";
+  const sizeRows = fp.binarySize
+    .map(
+      (r) => `
+      <tr>
+        <td>${r.id === "turbo" ? `<strong>${r.engine}</strong>` : r.engine}</td>
+        <td class="num">${r.stripped_kib.toFixed(1)}</td>
+        <td class="num">${r.gzip9_kib.toFixed(1)}</td>
+        <td class="num">${r.id === "turbo" ? `<strong style="color:var(--accent-bright)">${r.opt_oz_gzip9_kib.toFixed(1)}</strong>` : r.opt_oz_gzip9_kib.toFixed(1)}</td>
+        <td class="num">${r.init_pages}p (${r.init_kib})</td>
+      </tr>`,
+    )
+    .join("");
+
+  const turboSize = fp.binarySize.find((r) => r.id === "turbo");
+  const portSize = fp.binarySize.find((r) => r.id === "portable");
+  const ozDeltaKiB =
+    turboSize && portSize
+      ? typeof turboSize.opt_oz_gzip9_bytes === "number" &&
+        typeof portSize.opt_oz_gzip9_bytes === "number"
+        ? ((turboSize.opt_oz_gzip9_bytes - portSize.opt_oz_gzip9_bytes) / 1024).toFixed(1)
+        : (turboSize.opt_oz_gzip9_kib - portSize.opt_oz_gzip9_kib).toFixed(1)
+      : "0.0";
+
+  const memRows = fp.memoryWorkloads
+    .map((w) => {
+      const l = w.linear;
+      const p = w.pages;
+      const turboPages = p ? p.turbo : Math.round(l.turbo * 16);
+      const portPages = p ? p.portable : Math.round(l.portable * 16);
+      const ngPages = p ? p.ng : Math.round(l.ng * 16);
+      const vsNgPct = ((turboPages / ngPages - 1) * 100).toFixed(1);
+      const deltaPages = turboPages - portPages;
+      const deltaPort = (deltaPages / 16).toFixed(2);
+      return `
+      <tr>
+        <td class="mono">${w.name}</td>
+        <td class="num">${l.ng.toFixed(2)}</td>
+        <td class="num">${l.bellard.toFixed(2)}</td>
+        <td class="num">${l.portable.toFixed(2)}</td>
+        <td class="num"><strong>${l.turbo.toFixed(2)}</strong></td>
+        <td class="num">+${deltaPort}</td>
+        <td class="num"><span class="pill-speed ${turboPages > ngPages ? "pill-neutral" : ""}">${Number(vsNgPct) > 0 ? "+" : ""}${vsNgPct}%</span></td>
+        <td class="num">${w.wasmtimeRss.turbo.toFixed(1)}</td>
+      </tr>`;
+    })
+    .join("");
+
+  return `
+    <div class="panel-card" style="margin-top: 14px">
+      <div class="panel-header compact">
+        <div>
+          <h3 class="panel-title">Binary Size &amp; Linear Memory</h3>
+          <p class="panel-subtitle">wasi-sdk-34 Clang 23.1.0 -O3 · 64 KiB linear pages &amp; Wasmtime 48 Peak RSS</p>
+        </div>
+        <span class="badge badge-green">+${ozDeltaKiB} KiB (-Oz+gz) · +4 pages (+0.25 MiB) vs Portable</span>
+      </div>
+      <div class="wasm-footprint-stack">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Binary Size (KiB ↓)</th>
+                <th class="num">Stripped</th>
+                <th class="num">gzip -9</th>
+                <th class="num">-Oz + gz</th>
+                <th class="num">Init Mem</th>
+              </tr>
+            </thead>
+            <tbody>${sizeRows}</tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Linear Peak (MiB ↓)</th>
+                <th class="num">NG</th>
+                <th class="num">Bel</th>
+                <th class="num">Port</th>
+                <th class="num">Turbo</th>
+                <th class="num">vs Port</th>
+                <th class="num">vs NG</th>
+                <th class="num">WT RSS</th>
+              </tr>
+            </thead>
+            <tbody>${memRows}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderWasmSpotlight() {
+  const host = document.getElementById("wasm-spotlight");
+  const p = DATA.platforms["wasm32-wasi"];
+  if (!host || !p) return;
+
+  const statsHtml = p.headlineStats
+    .map(
+      (s) => `
+      <div class="kpi-card">
+        <div class="kpi-value accent">${s.value}</div>
+        <div class="kpi-title">${s.label}</div>
+        <div class="kpi-label">${s.sub}</div>
+      </div>`,
+    )
+    .join("");
+
+  host.innerHTML = `
+    <div class="kpi-strip kpi-compact" style="margin-top: 0">${statsHtml}</div>
+    ${renderWasmFootprintCard(p.wasmFootprint)}`;
+
+  const openTabBtn = document.getElementById("wasm-open-tab");
+  if (openTabBtn) {
+    openTabBtn.addEventListener("click", () => {
+      selectedPlatform = "wasm32-wasi";
+      renderPlatformTabs();
+      renderPlatformPanel();
+      document.getElementById("platforms")?.scrollIntoView({ behavior: "smooth" });
+    });
+  }
 }
 
 function renderPlatformPanel() {
@@ -450,7 +591,7 @@ function renderPlatformPanel() {
       </div>
     </div>
 
-    <div class="platform-stats">${statsHtml}</div>
+    <div class="platform-stats${p.headlineStats.length === 4 ? " cols-4 kpi-compact" : ""}">${statsHtml}</div>
 
     <div class="two-col">
       ${renderV8SubtestChart(p, selectedPeer)}
@@ -471,6 +612,8 @@ function renderPlatformPanel() {
     </div>
 
     ${renderJetStreamCard(p.jetstream17)}
+
+    ${renderWasmFootprintCard(p.wasmFootprint)}
 
     ${
       p.note
@@ -502,7 +645,7 @@ function renderCompilerMemory() {
   const ngVer = DATA.upstream?.version || "0.17.0";
 
   document.getElementById("cm-subtitle").textContent =
-    `${cm.platform}. Post-compile heap vs QuickJS-NG ${ngVer} & Bellard QuickJS 2026-06-04 after new Function(src) + std.gc().`;
+    `${cm.platform} · post-compile heap after new Function(src) + std.gc().`;
 
   const fmtMiB = (bytes) => (bytes / (1024 * 1024)).toFixed(2) + " MiB";
 
@@ -834,6 +977,7 @@ async function init() {
   renderPlatformTabs();
   renderPlatformPanel();
   renderCompilerMemory();
+  renderWasmSpotlight();
 
   const chart = document.getElementById("history-chart");
   chart.addEventListener("click", (event) => {

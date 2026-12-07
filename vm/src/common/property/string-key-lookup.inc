@@ -75,10 +75,7 @@ static inline JSAtom js_find_existing_string_atom(JSRuntime *rt, JSString *str,
      * interned as an ordinary atom (atom_type == JS_ATOM_TYPE_STRING), e.g.
      * charAt()/string-index results in the native assembly VM; returning that
      * string atom would miss the tagged-int shape entry. Detect numeric
-     * strings first, regardless of atom_type, so both representations agree.
-     * Read the leading code unit through string_get semantics so wide-char
-     * strings (digits stored as UTF-16) are detected too; is_num_string()
-     * already uses string_get() for the rest of the scan. */
+     * strings first, regardless of atom_type, so both representations agree. */
     if (str->len > 0) {
         uint32_t c0 = str->is_wide_char ? str16(str)[0] : str8(str)[0];
         if (c0 >= '0' && c0 <= '9') {
@@ -136,7 +133,8 @@ static inline JSAtom js_find_existing_string_atom(JSRuntime *rt, JSString *str,
 static inline bool js_str_key_cache_probe(JSRuntime *rt, JSObject *obj, JSString *str,
                                           uint32_t *out_slot, uint32_t *out_idx, uint32_t *out_h)
 {
-    if (unlikely(obj->is_exotic || str->is_wide_char))
+    if (unlikely(obj->is_exotic || str->is_wide_char ||
+                 (str->len > 0 && str8(str)[0] >= '0' && str8(str)[0] <= '9')))
         return false;
     JSShape *sh = obj->shape;
     uint32_t h;
@@ -145,11 +143,6 @@ static inline bool js_str_key_cache_probe(JSRuntime *rt, JSObject *obj, JSString
         direct_atom = js_get_atom_index(rt, str);
         h = (uint32_t)direct_atom;
     } else if (likely(str->atom_type == 0)) {
-        if (str->len > 0) {
-            uint8_t c0 = str8(str)[0];
-            if (c0 >= '0' && c0 <= '9')
-                return false;
-        }
         h = str->hash;
         if (!h) {
             h = hash_string(str, JS_ATOM_TYPE_STRING) & JS_ATOM_HASH_MASK;
@@ -210,8 +203,7 @@ static no_inline bool js_try_get_property_string(JSContext *ctx, JSValueConst th
                 return true;
             }
         }
-        can_cache = (str->atom_type == JS_ATOM_TYPE_STRING) ||
-                    !(str->len > 0 && str8(str)[0] >= '0' && str8(str)[0] <= '9');
+        can_cache = !(str->len > 0 && str8(str)[0] >= '0' && str8(str)[0] <= '9');
     }
     atom = js_find_existing_string_atom(rt, str, &may_num);
     if (may_num) {
@@ -220,10 +212,12 @@ static no_inline bool js_try_get_property_string(JSContext *ctx, JSValueConst th
             JS_FreeValue(ctx, prop);
             return true;
         }
-        /* Numeric string keys on ordinary objects use the tagged-int atom in
-         * the shape, not the interned string atom. Look it up directly instead
-         * of bailing to the generic path, which would re-atomize this string
-         * back to its string-atom form and miss the property. */
+        /* Numeric string keys on ordinary objects are stored as tagged-int
+         * atoms in the shape (the generic JS_ValueToAtomInternal /
+         * JS_NewAtomStr path normalizes them to tagged-int atoms too; the old
+         * fast path missed them because it returned early on interned ASCII
+         * digit atoms). Resolve ordinary own tagged-int properties directly
+         * here as a shortcut to avoid falling back to the generic path. */
         if (atom != JS_ATOM_NULL && !obj->is_exotic) {
             JSProperty *pr;
             JSShapeProperty *prs = find_own_property(&pr, obj, atom);
@@ -312,8 +306,7 @@ static no_inline bool js_try_set_property_string(JSContext *ctx, JSValueConst th
                 return true;
             }
         }
-        can_cache = (str->atom_type == JS_ATOM_TYPE_STRING) ||
-                    !(str->len > 0 && str8(str)[0] >= '0' && str8(str)[0] <= '9');
+        can_cache = !(str->len > 0 && str8(str)[0] >= '0' && str8(str)[0] <= '9');
     }
     atom = js_find_existing_string_atom(rt, str, &may_num);
     if (may_num || atom == JS_ATOM_NULL || unlikely(__JS_AtomIsTaggedInt(atom)))

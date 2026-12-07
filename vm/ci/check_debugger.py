@@ -21,7 +21,7 @@ CASES = {
 # multi-platform interpreter opts, MinGW arena tuning, shared-source compiler
 # memory, ArrayBuffer view/transfer safety, and runtime-owned OOM-proof hard
 # unwind overlays), excluding its absolute #line path.
-OFF_CORE_SHA256 = "557b5d04f5a47726eeee5510a768e9b9a10f3eb4fbc8cd77c7e8f0be0398606b"
+OFF_CORE_SHA256 = "fe7ace697dde44ff95279a979bf27cbd86b9ba7d81b39fe48c6e0820ee99ce16"
 FORBIDDEN_CDP_CORE_SYMBOL_RE = re.compile(
     r"cdp_server|QJS_CdpStart|QJS_CdpStop|QJS_CdpPoll|QJS_CdpWaitForAttach|"
     r"pthread|socket|listen|bind|setsockopt|accept"
@@ -47,6 +47,7 @@ def main():
         ("linux", "x86_64"): "LINUX_X86_64",
         ("linux", "aarch64"): "LINUX_AARCH64",
         ("darwin", "x86_64"): "MACOS_X86_64",
+        ("darwin", "arm64"): "MACOS_ARM64",
     }
     backend = backends.get((sys.platform, machine))
     if backend is None:
@@ -85,6 +86,8 @@ def main():
         targets = ["qjs_exe", "qjsc", "interpreter-test-turbo_api"]
         if backend == "MACOS_X86_64":
             targets.append("macos-x86-cvm-unwind")
+        elif backend == "MACOS_ARM64":
+            targets.append("macos-arm64-cvm-unwind")
         if mode == "on":
             targets.extend(
                 [
@@ -98,8 +101,9 @@ def main():
             ["cmake", "--build", build, "--parallel", "3", "--target", *targets], check=True
         )
         subprocess.run([build / ("interpreter-test-turbo_api" + suffix)], check=True)
-        if backend == "MACOS_X86_64":
-            subprocess.run([build / "macos-x86-cvm-unwind"], check=True)
+        if backend in ("MACOS_X86_64", "MACOS_ARM64"):
+            unwind_bin = "macos-x86-cvm-unwind" if backend == "MACOS_X86_64" else "macos-arm64-cvm-unwind"
+            subprocess.run([build / unwind_bin], check=True)
             build_receipt = json.loads((build / "BUILD.json").read_text(encoding="utf-8"))
             if build_receipt.get("debugger") is not (mode == "on"):
                 raise RuntimeError(

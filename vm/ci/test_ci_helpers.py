@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -614,6 +615,722 @@ class AndroidNdkHelperTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(mod.detect_debug_build(cache_only), "ON")
+
+    def test_export_pregen_detects_32bit_wasm_debug_and_release_abi(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "tools/common/export-pregen.py"
+        spec = importlib.util.spec_from_file_location("export_pregen_wasm_mod", script)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            rel_build = root / "wasm-rel"
+            rel_dir = rel_build / "generated/wasm32-vm"
+            rel_dir.mkdir(parents=True)
+            (rel_dir / "layout.json").write_text(
+                json.dumps({"pointer_size": 4, "sizes": {"JSValue": 8, "JSString": 16}}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mod.detect_debug_build(rel_build), "OFF")
+
+            dbg_build = root / "wasm-dbg"
+            dbg_dir = dbg_build / "generated/wasm32-vm"
+            dbg_dir.mkdir(parents=True)
+            (dbg_dir / "layout.json").write_text(
+                json.dumps({"pointer_size": 4, "sizes": {"JSValue": 8, "JSString": 24}}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mod.detect_debug_build(dbg_build), "ON")
+
+            hdr_build = root / "wasm-hdr"
+            hdr_dir = hdr_build / "generated/wasm32-vm"
+            hdr_dir.mkdir(parents=True)
+            (hdr_dir / "interpreter-private-abi.h").write_text(
+                "#define QJS_ABI_POINTER_SIZE (4)\n#define QJS_ABI_SIZE_JSString (16)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mod.detect_debug_build(hdr_build), "OFF")
+            (hdr_dir / "interpreter-private-abi.h").write_text(
+                "#define QJS_ABI_POINTER_SIZE (4)\n#define QJS_ABI_SIZE_JSString (24)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(mod.detect_debug_build(hdr_build), "ON")
+
+
+class UnifiedBenchAndChartTests(unittest.TestCase):
+    def _load_module(self, name: str, rel_path: str):
+        script = Path(__file__).resolve().parents[2] / rel_path
+        spec = importlib.util.spec_from_file_location(name, script)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_run_bench_target_detection_and_parsers(self) -> None:
+        mod = self._load_module("run_bench_mod", "vm/tools/common/bench/run_bench.py")
+
+        class Args:
+            target = "auto"
+            wasi_sdk = None
+            wasmtime = None
+            binaryen = None
+            engine = None
+            android_cohort = False
+            android_ndk = None
+
+        self.assertEqual(mod.detect_target(Args(), "linux"), "linux")
+        self.assertEqual(mod.detect_target(Args(), "darwin"), "macos")
+        self.assertEqual(mod.detect_target(Args(), "win32"), "windows")
+
+        wasm_args = Args()
+        wasm_args.engine = ["turbo=/tmp/qjs.wasm"]
+        self.assertEqual(mod.detect_target(wasm_args, "linux"), "wasm")
+
+        android_args = Args()
+        android_args.android_cohort = True
+        self.assertEqual(mod.detect_target(android_args, "linux"), "android")
+
+        self.assertEqual(
+            mod.parse_peak_rss_mib(" 134217728  maximum resident set size\n", "darwin"), 128.0
+        )
+        self.assertEqual(mod.parse_peak_rss_mib("QJS_MAXRSS_KB=16384\n", "linux"), 16.0)
+        self.assertEqual(
+            mod.parse_peak_rss_mib("Maximum resident set size (kbytes): 20480\n", "linux"), 20.0
+        )
+
+        v8_score, v8_cases = mod.parse_v8_output(
+            "Richards: 3100\nDeltaBlue: 2400\nScore (version 7): 2376.5\n"
+        )
+        self.assertEqual(v8_score, 2376.5)
+        self.assertEqual(v8_cases["Richards"], 3100.0)
+
+        micro = mod.parse_micro56_output(
+            " TEST N TIME (ns)\n empty_loop 200000 10.00\n prop_read 50000 40.00\n total 50.00\n"
+        )
+        self.assertEqual(micro["case_count"], 2)
+        self.assertEqual(micro["geomean_ns_per_op"], 20.0)
+        self.assertEqual(micro["total_ns"], 50.0)
+
+    def test_wasm_bench_parsers_and_manifests(self) -> None:
+        mod = self._load_module("bench_wasm32_mod", "vm/tools/wasm/bench_wasm32.py")
+        # Minimal valid wasm binary: magic + version + section 10 (code, 3 bytes)
+        wasm_blob = b"\x00asm\x01\x00\x00\x00\x0a\x03\x00\x00\x00"
+        self.assertEqual(mod.parse_wasm_sections(wasm_blob), {10: 3})
+
+        for wl in mod.JETSTREAM11_WORKLOADS:
+            kind, case = mod.load_jetstream_case(wl)
+            self.assertIn(kind, ("jet10", "extra8"))
+            self.assertEqual(case["name"], wl)
+
+        self.assertEqual(
+            mod.parse_jetstream_ms(
+                'JETSTREAM10_RESULT {"name":"Air","cold_ms":50.0,"samples_ms":[40.0,44.0]}\n',
+                "Air",
+            ),
+            42.0,
+        )
+        self.assertEqual(
+            mod.parse_jetstream_ms(
+                'DONE {"name":"js-tokens","cold":{"body_ms":10},"samples":[{"body_ms":8},{"body_ms":12}]}\n',
+                "js-tokens",
+            ),
+            10.0,
+        )
+
+    def test_readme_svg_charts_are_fresh(self) -> None:
+        script = Path(__file__).resolve().parent / "generate_readme_charts.py"
+        proc = subprocess.run(
+            [sys.executable, "-B", str(script), "--check"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_test262_ic_off_workflow_and_env_forwarding(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        wf_text = (repo_root / ".github" / "workflows" / "test262.yml").read_text(encoding="utf-8")
+        m = re.search(r"(?m)^  linux-x86_64-ic-off:\n(.*?)(?:^  \S|\Z)", wf_text, re.S)
+        self.assertIsNotNone(m, "linux-x86_64-ic-off job missing from test262.yml")
+        job_block = m.group(1)
+        self.assertIn("--extra-env QJS_DISABLE_PROPERTY_IC=1", job_block)
+        self.assertNotIn("QJS_DISABLE_PROPERTY_IC=1 python3", job_block)
+
+        verifier = repo_root / "vm" / "ci" / "verify_test262.py"
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "test262_errors.txt").write_text("", encoding="utf-8")
+            probe_py = tmp / "fake_runner.py"
+            probe_py.write_text(
+                "import os, sys\n"
+                "val = os.environ.get('QJS_DISABLE_PROPERTY_IC', 'unset')\n"
+                "print(f'IC_ENV={val}')\n"
+                "print('Result: 0/1 errors, 0 excluded, 0 skipped', file=sys.stderr)\n",
+                encoding="utf-8",
+            )
+            if sys.platform.startswith("win"):
+                runner = tmp / "fake_runner.cmd"
+                runner.write_text(
+                    f'@echo off\r\n"{sys.executable}" -B "{probe_py}" %*\r\n',
+                    encoding="utf-8",
+                )
+            else:
+                runner = tmp / "fake_runner.sh"
+                runner.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" -B "{probe_py}" "$@"\n',
+                    encoding="utf-8",
+                )
+                runner.chmod(0o755)
+
+            parent_env = dict(os.environ)
+            parent_env["QJS_DISABLE_PROPERTY_IC"] = "1"
+
+            # Control 1: default invocation must strip inherited QJS_* from parent env.
+            out_default = tmp / "default.json"
+            p1 = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(verifier),
+                    "--repo-root",
+                    str(tmp),
+                    "--skip-corpus-pin",
+                    "--runner",
+                    str(runner),
+                    "--name",
+                    "default",
+                    "--output",
+                    str(out_default),
+                ],
+                env=parent_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
+            self.assertIn("IC_ENV=unset", (tmp / "default.stdout").read_text(encoding="utf-8"))
+
+            # Control 2: explicit --extra-env must deliver QJS_DISABLE_PROPERTY_IC=1 to child.
+            out_ic_off = tmp / "ic-off.json"
+            p2 = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(verifier),
+                    "--repo-root",
+                    str(tmp),
+                    "--skip-corpus-pin",
+                    "--runner",
+                    str(runner),
+                    "--extra-env",
+                    "QJS_DISABLE_PROPERTY_IC=1",
+                    "--name",
+                    "ic-off",
+                    "--output",
+                    str(out_ic_off),
+                ],
+                env=parent_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+            self.assertIn("IC_ENV=1", (tmp / "ic-off.stdout").read_text(encoding="utf-8"))
+
+    def test_stability_wrapper_enforces_exit_code_and_marker(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        wrapper = repo_root / "vm" / "tests" / "common" / "stability" / "run_stability_test.py"
+        marker = r"STABILITY_SOAK_MEMORY_OK.*drift_pct=.*live=0 bytes=0"
+
+        # 1. Valid marker + non-zero exit code 23 -> MUST fail with 23.
+        p_nz = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(wrapper),
+                "--expect-regex",
+                marker,
+                "--",
+                sys.executable,
+                "-c",
+                "import sys; print('STABILITY_SOAK_MEMORY_OK drift_pct=0.00 live=0 bytes=0'); sys.exit(23)",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(p_nz.returncode, 23, p_nz.stdout + p_nz.stderr)
+
+        # 2. Exit code 0 + missing marker -> MUST fail non-zero.
+        p_miss = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(wrapper),
+                "--expect-regex",
+                marker,
+                "--",
+                sys.executable,
+                "-c",
+                "print('WRONG_OUTPUT')",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(p_miss.returncode, 0, p_miss.stdout + p_miss.stderr)
+
+        # 3. Exit code 0 + valid marker -> MUST pass.
+        p_ok = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(wrapper),
+                "--expect-regex",
+                marker,
+                "--",
+                sys.executable,
+                "-c",
+                "print('STABILITY_SOAK_MEMORY_OK drift_pct=0.00 live=0 bytes=0')",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+
+    def test_differential_scripts_reject_mutual_failure_and_empty_output(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        fuzz_script = repo_root / "vm" / "tests" / "common" / "fuzzing" / "fuzz_eval_diff.py"
+        eco_script = (
+            repo_root / "vm" / "tests" / "common" / "stability" / "test_ecosystem_differential.py"
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fail_stub = tmp / "fail_stub.py"
+            fail_stub.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+            empty_stub = tmp / "empty_stub.py"
+            empty_stub.write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+            bare_prefix_stub = tmp / "bare_prefix.py"
+            bare_prefix_stub.write_text(
+                "import sys; sys.stdout.buffer.write(b'FUZZ_RES:\\n')\n", encoding="utf-8"
+            )
+            ok_lf_stub = tmp / "ok_lf.py"
+            ok_lf_stub.write_text(
+                "import re, sys\n"
+                "m = re.search(r'fuzz_(\\d+)\\.js$', sys.argv[1])\n"
+                "seed = m.group(1) if m else '0'\n"
+                "sys.stdout.buffer.write(f'FUZZ_RES:seed={seed}|1|2|3|4|5\\n'.encode())\n",
+                encoding="utf-8",
+            )
+            ok_crlf_stub = tmp / "ok_crlf.py"
+            ok_crlf_stub.write_text(
+                "import re, sys\n"
+                "m = re.search(r'fuzz_(\\d+)\\.js$', sys.argv[1])\n"
+                "seed = m.group(1) if m else '0'\n"
+                "sys.stdout.buffer.write(f'FUZZ_RES:seed={seed}|1|2|3|4|5\\r\\n'.encode())\n",
+                encoding="utf-8",
+            )
+            ok_diff_stub = tmp / "ok_diff.py"
+            ok_diff_stub.write_text(
+                "import re, sys\n"
+                "m = re.search(r'fuzz_(\\d+)\\.js$', sys.argv[1])\n"
+                "seed = m.group(1) if m else '0'\n"
+                "sys.stdout.buffer.write(f'FUZZ_RES:seed={seed}|9|8|7|6|5\\n'.encode())\n",
+                encoding="utf-8",
+            )
+
+            def cmd_for(stub: Path) -> str:
+                return f'"{sys.executable}" -B "{stub}"'
+
+            # Mutual exit 1 -> fuzz_eval_diff MUST fail.
+            r1 = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(fuzz_script),
+                    "--candidate",
+                    cmd_for(fail_stub),
+                    "--reference",
+                    cmd_for(fail_stub),
+                    "--count",
+                    "3",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+
+            # Mutual exit 0 + empty stdout -> fuzz_eval_diff MUST fail.
+            r2 = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(fuzz_script),
+                    "--candidate",
+                    cmd_for(empty_stub),
+                    "--reference",
+                    cmd_for(empty_stub),
+                    "--count",
+                    "3",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+
+            # Mutual bare prefix `FUZZ_RES:` without structured payload -> MUST fail.
+            r_bare = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(fuzz_script),
+                    "--candidate",
+                    cmd_for(bare_prefix_stub),
+                    "--reference",
+                    cmd_for(bare_prefix_stub),
+                    "--count",
+                    "2",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r_bare.returncode, 0, r_bare.stdout + r_bare.stderr)
+
+            # LF vs CRLF line ending difference -> raw byte check MUST fail.
+            r_crlf = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(fuzz_script),
+                    "--candidate",
+                    cmd_for(ok_lf_stub),
+                    "--reference",
+                    cmd_for(ok_crlf_stub),
+                    "--count",
+                    "2",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r_crlf.returncode, 0, r_crlf.stdout + r_crlf.stderr)
+
+            # Single-sided mismatch -> fuzz_eval_diff MUST fail.
+            r3 = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(fuzz_script),
+                    "--candidate",
+                    cmd_for(ok_lf_stub),
+                    "--reference",
+                    cmd_for(ok_diff_stub),
+                    "--count",
+                    "2",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+
+            # Non-positive --count -> fuzz_eval_diff MUST fail.
+            for bad_count in ("0", "-2"):
+                r_bad = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        str(fuzz_script),
+                        "--candidate",
+                        cmd_for(ok_lf_stub),
+                        "--reference",
+                        cmd_for(ok_lf_stub),
+                        "--count",
+                        bad_count,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(r_bad.returncode, 0, r_bad.stdout + r_bad.stderr)
+
+            # Matching valid structured payload bytes -> fuzz_eval_diff MUST pass.
+            r_ok = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(fuzz_script),
+                    "--candidate",
+                    cmd_for(ok_lf_stub),
+                    "--reference",
+                    cmd_for(ok_lf_stub),
+                    "--count",
+                    "2",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+
+            # Mutual exit 0 + empty stdout -> ecosystem diff MUST fail.
+            e_empty = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(eco_script),
+                    "--candidate",
+                    cmd_for(empty_stub),
+                    "--reference",
+                    cmd_for(empty_stub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(e_empty.returncode, 0, e_empty.stdout + e_empty.stderr)
+
+            # LF vs CRLF raw byte mismatch -> ecosystem diff MUST fail.
+            e_crlf = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(eco_script),
+                    "--candidate",
+                    cmd_for(ok_lf_stub),
+                    "--reference",
+                    cmd_for(ok_crlf_stub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(e_crlf.returncode, 0, e_crlf.stdout + e_crlf.stderr)
+
+            # Matching non-empty raw bytes -> ecosystem diff MUST pass.
+            e_ok = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(eco_script),
+                    "--candidate",
+                    cmd_for(ok_lf_stub),
+                    "--reference",
+                    cmd_for(ok_lf_stub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(e_ok.returncode, 0, e_ok.stdout + e_ok.stderr)
+
+    def test_stability_and_wasi_pr_workflow_contracts(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        stab_wf = (repo_root / ".github" / "workflows" / "stability.yml").read_text(encoding="utf-8")
+        # P2-04: never expand workflow_dispatch inputs directly inside run: shell scripts.
+        in_run = False
+        run_indent = 0
+        for lineno, line in enumerate(stab_wf.splitlines(), 1):
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if re.match(r"run:\s*\|", stripped):
+                in_run = True
+                run_indent = indent
+                continue
+            if in_run:
+                if stripped and indent <= run_indent:
+                    in_run = False
+                elif "${{ inputs." in line or "${{ github.event.inputs." in line:
+                    self.fail(f"Direct input expansion in stability.yml run block line {lineno}")
+
+        # P1-02: sanitizer job must run exhaustive OOM sweep.
+        m_san = re.search(r"(?m)^  sanitizers-and-gc-stress:\n(.*?)(?:^  \S|\Z)", stab_wf, re.S)
+        self.assertIsNotNone(m_san)
+        self.assertIn('QJS_OOM_SWEEP_FULL: "1"', m_san.group(1))
+
+        # P2-01 (round 2): arbitrary-precision input validators must reject 64-bit overflow & bad bounds.
+        py_snippets = [
+            m.group(1) or m.group(2)
+            for m in re.finditer(r"""python3? -c (?:'([^']+)'|"([^"]+)")""", stab_wf)
+        ]
+        scale_validators = [s for s in py_snippets if "SOAK_SCALE_INPUT" in s]
+        fuzz_validators = [s for s in py_snippets if "FUZZ_COUNT_INPUT" in s]
+        self.assertEqual(
+            len(scale_validators),
+            3,
+            f"Expected 3 SOAK_SCALE_INPUT validators, found {len(scale_validators)}",
+        )
+        self.assertEqual(
+            len(fuzz_validators),
+            1,
+            f"Expected 1 FUZZ_COUNT_INPUT validator, found {len(fuzz_validators)}",
+        )
+        for scale_validator in scale_validators:
+            for val, should_pass in (
+                ("1", True),
+                ("6", True),
+                ("100", True),
+                ("0", False),
+                ("-1", False),
+                ("01", False),
+                ("101", False),
+                ("9223372036854775808", False),
+                ("9999999999999999999999999999", False),
+                ("1; id", False),
+            ):
+                env = dict(os.environ, SOAK_SCALE_INPUT=val)
+                p = subprocess.run(
+                    [sys.executable, "-c", scale_validator],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(p.returncode == 0, should_pass, f"soak_scale={val!r}: {p.stderr}")
+        fuzz_validator = fuzz_validators[0]
+        for val, should_pass in (
+            ("1", True),
+            ("200", True),
+            ("50000", True),
+            ("0", False),
+            ("-5", False),
+            ("0200", False),
+            ("50001", False),
+            ("9223372036854775808", False),
+            ("9999999999999999999999999999", False),
+            ("200 && uname", False),
+        ):
+            env = dict(os.environ, FUZZ_COUNT_INPUT=val)
+            p = subprocess.run(
+                [sys.executable, "-c", fuzz_validator],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p.returncode == 0, should_pass, f"fuzz_count={val!r}: {p.stderr}")
+
+        # Verify all 8 platforms are wired into stability.yml with exhaustive OOM sweep.
+        for expected_job in (
+            "native-and-debug-soak",
+            "windows-stability",
+            "macos-stability",
+            "android-arm64-stability",
+            "sanitizers-and-gc-stress",
+            "differential-and-libfuzzer",
+            "wasm32-stability",
+        ):
+            self.assertIn(f"\n  {expected_job}:\n", stab_wf)
+        for expected_backend in (
+            "LINUX_X86_64",
+            "LINUX_AARCH64",
+            "WIN_X86_64",
+            "MACOS_X86_64",
+            "MACOS_ARM64",
+            "ANDROID_ARM64",
+            "WASM32_TURBO",
+        ):
+            self.assertIn(expected_backend, stab_wf)
+
+        # P1-01 & P2-01 (audit): WASI L2 job must forward env vars into Wasmtime, assert
+        # effective == WASM32_TURBO, and verify mode=full + scale=2 markers on ctest output.
+        m_wasi_l2 = re.search(r"(?m)^  wasm32-stability:\n(.*?)(?:^  \S|\Z)", stab_wf, re.S)
+        self.assertIsNotNone(m_wasi_l2)
+        wasi_l2 = m_wasi_l2.group(1)
+        self.assertIn("--env;QJS_OOM_SWEEP_FULL=1;--env;QJS_SOAK_SCALE=2", wasi_l2)
+        self.assertIn('assert d["effective"] == "WASM32_TURBO"', wasi_l2)
+        self.assertIn("STABILITY_OOM_SWEEP_OK mode=full", wasi_l2)
+        self.assertIn(
+            "STABILITY_SOAK_MEMORY_OK backend=WASM32_TURBO scale=2 contexts=500 rounds=600",
+            wasi_l2,
+        )
+
+        # P2-02: PR WASI job in ci.yml must build and filter all 7 stability targets with --no-tests=error.
+        ci_wf = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        m_wasi = re.search(
+            r"Build WASM32_TURBO & run WASI CTest regression suite(.*?)Verify zero-Python Pregen",
+            ci_wf,
+            re.S,
+        )
+        self.assertIsNotNone(m_wasi)
+        wasi_block = m_wasi.group(1)
+        self.assertIn("--no-tests=error", wasi_block)
+        for target in (
+            "stability-oom-sweep",
+            "stability-soak-memory",
+            "stability-fault-recovery",
+            "stability-mt-runtime",
+            "stability-bytecode-roundtrip",
+            "stability-fuzz-bytecode-read",
+            "stability-fuzz-regexp-json",
+        ):
+            self.assertIn(target, wasi_block)
+
+    def test_perf_site_render_gate_and_negative_controls(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        ci_wf = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        pages_wf = (repo_root / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+        self.assertIn("python -B vm/ci/check_release_peers.py", ci_wf)
+        self.assertIn("actions/setup-node@v7", pages_wf)
+        self.assertIn("python3 vm/ci/check_release_peers.py", pages_wf)
+
+        script = repo_root / "vm" / "ci" / "check_release_peers.py"
+        app_js = repo_root / "perf-site" / "app.js"
+        site_data = repo_root / "perf-site" / "data" / "benchmarks.json"
+
+        # Positive control: current perf-site/app.js + benchmarks.json MUST pass rendered DOM check.
+        res0 = subprocess.run(
+            [sys.executable, "-B", str(script)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(res0.returncode, 0, res0.stderr)
+        self.assertIn("rendered perf-site DOM", res0.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Negative control 1: / 1024 -> / 1000 produces wrong +15.1 KiB badge and MUST be rejected.
+            bad_app = tmp_dir / "app_bad_badge.js"
+            orig_app = app_js.read_text(encoding="utf-8")
+            mutated_app = orig_app.replace(
+                "(turboSize.opt_oz_gzip9_bytes - portSize.opt_oz_gzip9_bytes) / 1024",
+                "(turboSize.opt_oz_gzip9_bytes - portSize.opt_oz_gzip9_bytes) / 1000",
+                1,
+            )
+            self.assertNotEqual(orig_app, mutated_app)
+            bad_app.write_text(mutated_app, encoding="utf-8")
+            res1 = subprocess.run(
+                [sys.executable, "-B", str(script), "--app-js", str(bad_app)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertNotEqual(res1.returncode, 0)
+            self.assertIn("Wasm footprint badge mismatch", res1.stderr)
+
+            # Negative control 2: stale 4-cohort history summary MUST be rejected.
+            bad_site = tmp_dir / "benchmarks_stale_history.json"
+            data = json.loads(site_data.read_text(encoding="utf-8"))
+            data["versionHistory"][-1]["summary"] = (
+                "Cross-platform Web Framework & Modern-JS fast-path parity: "
+                "-2.5% to -4.8% JetStream-17 across all 4 cohorts."
+            )
+            bad_site.write_text(json.dumps(data), encoding="utf-8")
+            res2 = subprocess.run(
+                [sys.executable, "-B", str(script), "--site-data", str(bad_site)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertNotEqual(res2.returncode, 0)
+            self.assertIn("latest summary mismatch", res2.stderr)
 
 
 if __name__ == "__main__":

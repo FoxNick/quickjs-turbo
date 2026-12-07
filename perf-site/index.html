@@ -18,7 +18,7 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=20261205d" />
+    <link rel="stylesheet" href="./styles.css?v=20261206y" />
   </head>
   <body>
     <header class="site-header">
@@ -31,6 +31,7 @@
         <nav class="nav-links" aria-label="Primary">
           <a href="#platforms">Benchmarks</a>
           <a href="#memory">Memory</a>
+          <a href="#wasm">WASM</a>
           <a href="#history">History</a>
           <a href="#architecture">Design</a>
           <a href="#quickstart">Quick Start</a>
@@ -68,8 +69,7 @@
                 <span class="accent">QuickJS-sized</span> binary.
               </h1>
               <p class="hero-lead">
-                Ahead-of-time native register VMs layered over unmodified QuickJS-NG
-                <code>0.17.0</code>. Same-host verified on Linux x86-64, Linux ARM64, Android arm64-v8a, Windows x64, and Intel macOS.
+                Focused on <strong>performance &amp; developer experience</strong> across Linux, Android, Windows, macOS &amp; WebAssembly — tracking unmodified QuickJS-NG <code>0.17.0</code> directly for ES standards.
               </p>
               <div class="hero-cta">
                 <a class="btn btn-primary" href="#platforms">Explore Benchmarks</a>
@@ -141,9 +141,9 @@
         <div class="container">
           <div class="section-row">
             <div class="section-head">
-              <div class="section-kicker">Six-Platform Verification</div>
+              <div class="section-kicker">Eight-Platform Verification</div>
               <h2>Release Benchmarks</h2>
-              <p>Alternating same-host cohorts across Linux, Android arm64-v8a, Windows, and macOS.</p>
+              <p>Same-host benchmarks across 8 platforms.</p>
             </div>
             <div
               class="segmented-tabs platform-tabs"
@@ -165,7 +165,7 @@
               <div class="section-kicker">Compiler &amp; Source Footprint</div>
               <h2>Whole-Bundle Compile Memory</h2>
               <p id="cm-subtitle">
-                Shared immutable source slabs with single-pass atomic GC shrink cut post-compile heap roughly in half vs QuickJS-NG 0.17.0 and Bellard QuickJS 2026-06-04.
+                Post-compile heap after <code>new Function(src)</code> + <code>std.gc()</code>.
               </p>
             </div>
             <a
@@ -181,13 +181,37 @@
         </div>
       </section>
 
+      <!-- WebAssembly WASM32_TURBO -->
+      <section class="section" id="wasm">
+        <div class="container">
+          <div class="section-row">
+            <div class="section-head">
+              <div class="section-kicker">WebAssembly · WASM32_TURBO</div>
+              <h2>WebAssembly (wasm32)</h2>
+              <p>Hot-Core Split-Loop (<code>0 $__stack_pointer</code>) · 256 KiB arena · zero-flag V8 TurboFan OSR.</p>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center">
+              <button type="button" class="btn btn-primary btn-sm" id="wasm-open-tab">WASM Tab</button>
+              <a
+                class="btn btn-secondary btn-sm mono"
+                href="https://github.com/rowanellis-113/quickjs-turbo/blob/main/vm/docs/benchmarks/turbo.9/wasm32-wasi.md"
+                target="_blank"
+                rel="noopener"
+                >Report ↗</a
+              >
+            </div>
+          </div>
+          <div id="wasm-spotlight"></div>
+        </div>
+      </section>
+
       <!-- Historical Version Trajectory -->
       <section class="section" id="history">
         <div class="container">
           <div class="section-head">
             <div class="section-kicker">Release Trajectory</div>
             <h2>Performance Across Releases</h2>
-            <p>Click or use arrow keys on the chart to inspect any release on Linux x86-64.</p>
+            <p>Click any release to inspect Linux x86-64 benchmarks.</p>
           </div>
 
           <div class="history-grid">
@@ -213,35 +237,35 @@
           <div class="section-head">
             <div class="section-kicker">Engine Design</div>
             <h2>Built for Production Embedding</h2>
-            <p>Predictable security, drop-in C ABI, and zero runtime code generation.</p>
+            <p>Focused on performance &amp; developer experience — isolated in <code>vm/</code> so ES standards track upstream QuickJS-NG with low-cost syncs.</p>
           </div>
 
           <div class="feature-grid">
             <article class="feature-card">
               <span class="feature-tag">01 · ZERO JIT</span>
               <h3>Strict W^X &amp; Full Unwind</h3>
-              <p>Ahead-of-time native assembly VMs with DWARF CFI, Win64 SEH, and CET-IBT. Zero executable heap pages.</p>
+              <p>AOT native assembly VMs with DWARF CFI, Win64 SEH, and CET-IBT.</p>
               <div class="feature-metric">PIE · NX stack · 0 RWX</div>
             </article>
 
             <article class="feature-card">
               <span class="feature-tag">02 · EXECUTION</span>
               <h3>Register VM, CVM &amp; ICs</h3>
-              <p>Callee-saved register dispatch across x86-64 and ARM64, zero-spill native coroutines, and adaptive Property ICs.</p>
+              <p>Callee-saved register dispatch, native coroutines, and adaptive Property ICs.</p>
               <div class="feature-metric" id="feature-regexp"></div>
             </article>
 
             <article class="feature-card">
               <span class="feature-tag">03 · MEMORY</span>
               <h3>Shared Source &amp; Hybrid GC</h3>
-              <p>Immutable shared source slabs with atomic GC shrink, generational partial cycle GC, and idle IC slab purging.</p>
+              <p>Shared source slabs, generational cycle GC, and idle IC purging.</p>
               <div class="feature-metric" id="feature-memory"></div>
             </article>
 
             <article class="feature-card">
-              <span class="feature-tag">04 · DROP-IN ABI</span>
-              <h3>100% quickjs.h Compatible</h3>
-              <p>Unmodified QuickJS-NG 0.17.0 public C API, Realm-isolated Promises by default, and optional Chrome DevTools CDP.</p>
+              <span class="feature-tag">04 · DX &amp; UPSTREAM SYNC</span>
+              <h3>Drop-In ABI &amp; Low-Coupling Overlay</h3>
+              <p>100% <code>quickjs.h</code> drop-in, Chrome DevTools CDP, and byte-identical QuickJS-NG root files for fast upstream syncs.</p>
               <div class="feature-metric">
                 <a href="https://github.com/rowanellis-113/quickjs-turbo/actions/workflows/test262.yml" target="_blank" rel="noopener">
                   Test262 CI · 21/21 CI Jobs ↗
@@ -275,10 +299,10 @@
                   <a
                     id="abi-doc-link"
                     class="mono details-link"
-                    href="https://github.com/rowanellis-113/quickjs-turbo/blob/v0.17.0-turbo.9/vm/docs/architecture/common/ABI-AND-BASELINE-JIT.txt"
+                    href="https://github.com/rowanellis-113/quickjs-turbo/blob/main/vm/docs/architecture/common/ABI-AND-BASELINE-JIT.md"
                     target="_blank"
                     rel="noopener"
-                    >ABI-AND-BASELINE-JIT.txt ↗</a
+                    >ABI-AND-BASELINE-JIT.md ↗</a
                   >
                 </div>
               </div>
@@ -316,7 +340,7 @@
             <div>
               <h3>Need an AI or untrusted-code JS sandbox?</h3>
               <p>
-                <strong>Capsid</strong> wraps QuickJS-Turbo with OS isolation, CPU/memory quotas, egress policies, and Web-standard ESM + <code>fetch()</code>.
+                <strong>Capsid</strong> wraps QuickJS-Turbo in OS sandboxes — <code>8.5 ms</code> cold start, <code>730</code> workers / 2 GiB, quotas, egress policies, and Web-standard ESM + <code>fetch()</code>.
               </p>
             </div>
             <div class="capsid-actions">
@@ -354,6 +378,6 @@
       </div>
     </footer>
 
-    <script type="module" src="./app.js?v=20261205d"></script>
+    <script type="module" src="./app.js?v=20261206y"></script>
   </body>
 </html>
