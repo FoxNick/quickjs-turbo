@@ -17,6 +17,7 @@
 
 #include <ctype.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -27,6 +28,7 @@
 #include "quickjs-turbo-debug.h"
 #include "quickjs-turbo.h"
 #include "quickjs.h"
+#include "src/common/cdp/cdp-json.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -3697,9 +3699,99 @@ static void test_audit_cdp_regressions(void)
 #endif
 }
 
+/* H-01: peer-supplied JSON numbers must never drive an out-of-range
+ * double->int64 conversion (UB) or wrap a growth capacity. The parser accepts
+ * 1e999 as +Inf via strtod without a fatal ERANGE, so the integer accessors and
+ * the array/object builders must stay defined for such values. */
+static void test_audit_json_numeric_and_growth_bounds(void)
+{
+    /* Non-finite and huge finite numbers saturate instead of invoking UB. */
+    {
+        static const char *cases[] = {
+            "{\"n\":1e999}",
+            "{\"n\":-1e999}",
+            "{\"n\":9223372036854775808}",
+            "{\"n\":-9223372036854775809}",
+            "{\"n\":1e30}",
+            "{\"n\":-1e30}",
+        };
+        size_t i;
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            CdpJsonVal *root = cdp_json_parse(cases[i], strlen(cases[i]));
+            int found = 0;
+            int64_t vi;
+            CHECK(root != NULL, "H-01 extreme number parses");
+            if (!root)
+                continue;
+            vi = cdp_json_get_i64(root, "n", 4242, &found);
+            CHECK(found == 1, "H-01 extreme number found");
+            CHECK(vi == INT64_MAX || vi == INT64_MIN || (vi >= INT32_MIN && vi <= INT32_MAX),
+                  "H-01 integer accessor stays in range");
+            cdp_json_free(root);
+        }
+    }
+
+    /* Saturated int64 narrows to the caller's int range without wraparound. */
+    {
+        CdpJsonVal *root = cdp_json_parse("{\"n\":1e999}", strlen("{\"n\":1e999}"));
+        CHECK(root != NULL, "H-01 +Inf parses");
+        if (root) {
+            int found = 0;
+            CHECK(cdp_json_get_int(root, "n", -7, &found) == INT_MAX && found == 1,
+                  "H-01 +Inf clamps to INT_MAX");
+            cdp_json_free(root);
+        }
+        root = cdp_json_parse("{\"n\":-1e999}", strlen("{\"n\":-1e999}"));
+        CHECK(root != NULL, "H-01 -Inf parses");
+        if (root) {
+            int found = 0;
+            CHECK(cdp_json_get_int(root, "n", -7, &found) == INT_MIN && found == 1,
+                  "H-01 -Inf clamps to INT_MIN");
+            cdp_json_free(root);
+        }
+    }
+
+    /* Ordinary numbers remain exact through unchanged paths. */
+    {
+        CdpJsonVal *root = cdp_json_parse("{\"n\":42,\"f\":3.5}", strlen("{\"n\":42,\"f\":3.5}"));
+        CHECK(root != NULL, "H-01 ordinary numbers parse");
+        if (root) {
+            int found = 0;
+            CHECK(cdp_json_get_i64(root, "n", 0, &found) == 42 && found == 1,
+                  "H-01 exact int unchanged");
+            found = 0;
+            CHECK(cdp_json_get_i64(root, "f", 0, &found) == 3 && found == 1,
+                  "H-01 finite fraction truncates");
+            cdp_json_free(root);
+        }
+    }
+
+    /* A container with many elements still parses and frees cleanly, exercising
+     * the guarded doubling paths at normal scale. */
+    {
+        char buf[4096];
+        size_t len = 1;
+        CdpJsonVal *root;
+        size_t i;
+        buf[0] = '[';
+        for (i = 0; i < 200; i++) {
+            int n = snprintf(buf + len, sizeof(buf) - len, "%s%u", i ? "," : "", (unsigned)i);
+            CHECK(n > 0 && len + (size_t)n < sizeof(buf), "H-01 build array fixture");
+            if (n <= 0 || len + (size_t)n >= sizeof(buf))
+                break;
+            len += (size_t)n;
+        }
+        buf[len++] = ']';
+        root = cdp_json_parse(buf, len);
+        CHECK(root != NULL, "H-01 200-element array parses");
+        cdp_json_free(root);
+    }
+}
+
 int main(void)
 {
     CHECK(QJS_DebugIsSupported() == 1, "QJS_DebugIsSupported == 1");
+    test_audit_json_numeric_and_growth_bounds();
     test_json_utf8_surrogate_roundtrip();
     test_stateful_cdp_commands();
     test_remote_objects_and_get_properties();

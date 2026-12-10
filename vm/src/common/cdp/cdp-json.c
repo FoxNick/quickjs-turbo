@@ -300,13 +300,38 @@ typedef struct CdpU16Buf {
     int err;
 } CdpU16Buf;
 
+/* Doubling growth with the same overflow discipline as cdp_sb_reserve(): the
+ * JSON surface is reachable from an untrusted peer, so a hostile element count
+ * must fail cleanly rather than wrap ncap / the byte size into a small realloc.
+ * Returns the new capacity in *out_cap or -1 on overflow. */
+static int cdp_grow_capacity(size_t cap, size_t first, size_t elem_size, size_t *out_cap)
+{
+    size_t ncap;
+    if (cap == 0) {
+        *out_cap = first;
+        return 0;
+    }
+    if (cap > SIZE_MAX / 2)
+        return -1;
+    ncap = cap * 2;
+    if (elem_size != 0 && ncap > SIZE_MAX / elem_size)
+        return -1;
+    *out_cap = ncap;
+    return 0;
+}
+
 static void cdp_u16_push(CdpU16Buf *b, uint16_t cu)
 {
     if (b->err)
         return;
     if (b->len == b->cap) {
-        size_t ncap = b->cap ? b->cap * 2 : 32;
-        uint16_t *nd = (uint16_t *)realloc(b->data, ncap * sizeof(uint16_t));
+        size_t ncap;
+        uint16_t *nd;
+        if (cdp_grow_capacity(b->cap, 32, sizeof(uint16_t), &ncap) < 0) {
+            b->err = 1;
+            return;
+        }
+        nd = (uint16_t *)realloc(b->data, ncap * sizeof(uint16_t));
         if (!nd) {
             b->err = 1;
             return;
@@ -716,8 +741,15 @@ static CdpJsonVal *cdp_jp_parse_array(CdpJsonParser *p)
             return NULL;
         }
         if (arr->u.array.len == arr->u.array.cap) {
-            size_t ncap = arr->u.array.cap ? arr->u.array.cap * 2 : 8;
-            CdpJsonVal **ni = (CdpJsonVal **)realloc(arr->u.array.items, ncap * sizeof(*ni));
+            size_t ncap;
+            CdpJsonVal **ni;
+            if (cdp_grow_capacity(arr->u.array.cap, 8, sizeof(*ni), &ncap) < 0) {
+                cdp_json_free(item);
+                cdp_json_free(arr);
+                p->depth--;
+                return NULL;
+            }
+            ni = (CdpJsonVal **)realloc(arr->u.array.items, ncap * sizeof(*ni));
             if (!ni) {
                 cdp_json_free(item);
                 cdp_json_free(arr);
@@ -795,8 +827,17 @@ static CdpJsonVal *cdp_jp_parse_object(CdpJsonParser *p)
             return NULL;
         }
         if (obj->u.object.len == obj->u.object.cap) {
-            size_t ncap = obj->u.object.cap ? obj->u.object.cap * 2 : 8;
-            CdpJsonMember *nm = (CdpJsonMember *)realloc(obj->u.object.members, ncap * sizeof(*nm));
+            size_t ncap;
+            CdpJsonMember *nm;
+            if (cdp_grow_capacity(obj->u.object.cap, 8, sizeof(*nm), &ncap) < 0) {
+                free(key);
+                free(key_u16);
+                cdp_json_free(val);
+                cdp_json_free(obj);
+                p->depth--;
+                return NULL;
+            }
+            nm = (CdpJsonMember *)realloc(obj->u.object.members, ncap * sizeof(*nm));
             if (!nm) {
                 free(key);
                 free(key_u16);
@@ -974,7 +1015,22 @@ int64_t cdp_json_get_i64(const CdpJsonVal *obj, const char *key, int64_t default
         *found = 1;
     if (v->u.number.is_int)
         return v->u.number.i64;
-    return (int64_t)v->u.number.num;
+    /* Converting a double to int64_t is undefined behavior unless its
+       truncated value is representable (C11 6.3.1.4). A JSON number such as
+       1e999 parses to +Inf (strtod ERANGE is not fatal here), and any finite
+       magnitude above INT64_MAX has the same problem. Saturate to the int64
+       endpoints so a peer-supplied value can never invoke that UB; the int
+       accessor below still narrows it to the caller's INT_MIN/INT_MAX range. */
+    {
+        double d = v->u.number.num;
+        if (isnan(d))
+            return 0;
+        if (d >= 9223372036854775808.0) /* 2^63: above INT64_MAX */
+            return INT64_MAX;
+        if (d <= -9223372036854775808.0) /* -2^63: INT64_MIN */
+            return INT64_MIN;
+        return (int64_t)d;
+    }
 }
 
 int cdp_json_get_int(const CdpJsonVal *obj, const char *key, int default_val, int *found)
