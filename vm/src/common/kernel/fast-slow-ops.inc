@@ -407,7 +407,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutVarInitCell(JSFrameRegisterState *state)
     JSContext *ctx = b->realm;
     if (!js_property_ic_is_ptr(b->property_ic) && b->property_ic != JS_IC_DISABLED &&
         ctx->rt->property_ic_mode == 1 && ctx == b->realm &&
-        !qjs_turbo_default_binding_cell_disabled()) {
+        !(ctx->rt->property_ic_gc_mode & JS_IC_DISABLE_BINDING_CELL)) {
         frame->saved_sp = state->sp;
         frame->sf.cur_sp = state->sp;
         frame->sf.cur_pc = state->pc;
@@ -709,13 +709,12 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastIn(JSFrameRegisterState *state)
     }
     if (JS_VALUE_GET_TAG(op1) == JS_TAG_STRING && !p->is_exotic) {
         JSString *s = JS_VALUE_GET_STRING(op1);
-        const uint8_t *buf;
+        bool may_num = false;
         if (unlikely(s->is_wide_char))
             return 3;
-        buf = str8(s);
-        if (s->len > 0 && (uint8_t)(buf[0] - '0') <= 9)
+        atom = js_find_existing_string_atom(ctx->rt, s, &may_num);
+        if (unlikely(may_num))
             return 3;
-        atom = __JS_FindAtom(ctx->rt, (const char *)buf, s->len, JS_ATOM_TYPE_STRING);
         if (atom == JS_ATOM_NULL) {
             for (JSObject *cur = p; cur; cur = cur->shape->proto) {
                 if (unlikely(cur->is_exotic))
@@ -724,7 +723,6 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastIn(JSFrameRegisterState *state)
             ret = 0;
         } else {
             ret = qjs_fast_op_has_own_or_proto(p, atom);
-            JS_FreeAtomRT(ctx->rt, atom);
             if (unlikely(ret < 0))
                 return 3;
         }
@@ -839,7 +837,8 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastDefineField(JSFrameRegisterState *state)
                 if (likely(way->shape == sh && way->kind == JS_IC_TRANSITION &&
                            rt->property_ic_epoch && way->epoch == rt->property_ic_epoch &&
                            p->class_id == JS_CLASS_OBJECT && p->extensible && !p->is_exotic &&
-                           !p->is_prototype && way->slot < (uint32_t)sh->prop_size)) {
+                           !p->is_prototype && p->prop != NULL &&
+                           way->slot < (uint32_t)sh->prop_size)) {
                     p->prop[way->slot].u.value = sp[-1];
                     sp[-1] = JS_UNDEFINED;
                     p->shape = js_dup_shape(way->transition);
@@ -892,6 +891,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastDefineField(JSFrameRegisterState *state)
     return 3;
 #endif
 }
+#endif
 
 /* Fast OP_check_brand: verify brand on object with direct fast-resume (return 2). */
 QJS_FAST_SLOW_OP_ATTR int JS_FastCheckBrand(JSFrameRegisterState *state)
@@ -957,6 +957,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastAddBrand(JSFrameRegisterState *state)
     return 3;
 }
 
+#if !defined(_WIN32)
 /* Fast OP_get_private_field: zero-C-frame TLS shape-slot load when object and
  * private symbol do not trigger destruction. */
 QJS_FAST_SLOW_OP_ATTR int JS_FastGetPrivateField(JSFrameRegisterState *state)
@@ -1028,9 +1029,10 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutPrivateField(JSFrameRegisterState *state)
         JSAtom prop = js_symbol_to_atom(ctx, name);
         uint32_t idx =
             (uint32_t)((((uintptr_t)sh >> 5) ^ (uint32_t)prop ^ ((uint32_t)prop >> 8)) & 255u);
-        PrivFieldSlotCache *e = &js_priv_field_cache_tls_ptr()[idx];
+        PrivFieldSlotCache *pfc = js_priv_field_cache_rt_ptr(rt);
+        PrivFieldSlotCache *e = pfc ? &pfc[idx] : NULL;
         JSProperty *pr = NULL;
-        if (likely(e->rt_id == (uintptr_t)rt && e->shape_id == (uintptr_t)sh &&
+        if (likely(e != NULL && e->rt_id == (uintptr_t)rt && e->shape_id == (uintptr_t)sh &&
                    e->atom == (uint32_t)prop && e->slot < (uint32_t)sh->prop_count)) {
             JSShapeProperty *prs = &get_shape_prop(sh)[e->slot];
             if (likely(prs->atom == prop && !(prs->flags & JS_PROP_TMASK)))
@@ -1040,10 +1042,12 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutPrivateField(JSFrameRegisterState *state)
             JSProperty *found_pr = NULL;
             JSShapeProperty *prs = find_own_property(&found_pr, p, prop);
             if (likely(prs && !(prs->flags & JS_PROP_TMASK))) {
-                e->rt_id = (uintptr_t)rt;
-                e->shape_id = (uintptr_t)sh;
-                e->atom = (uint32_t)prop;
-                e->slot = (uint32_t)(found_pr - p->prop);
+                if (likely(e != NULL)) {
+                    e->rt_id = (uintptr_t)rt;
+                    e->shape_id = (uintptr_t)sh;
+                    e->atom = (uint32_t)prop;
+                    e->slot = (uint32_t)(found_pr - p->prop);
+                }
                 pr = found_pr;
             }
         }
@@ -1129,7 +1133,8 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastDefinePrivateField(JSFrameRegisterState *state)
                         (uint32_t)sh->prop_size;
                 uint8_t *next_pc = pc + 1;
                 JSAtomStruct *sym = (JSAtomStruct *)JS_VALUE_GET_PTR(name);
-                if (likely((uint32_t)next_sh->prop_size <= cap && JS_REF_COUNT(sym) > 1)) {
+                if (likely(p->prop != NULL && (uint32_t)next_sh->prop_size <= cap &&
+                           JS_REF_COUNT(sym) > 1)) {
                     p->prop[sh->prop_count].u.value = val;
                     p->shape = js_dup_shape(next_sh);
                     js_free_shape(rt, sh);
@@ -1153,7 +1158,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastDefinePrivateField(JSFrameRegisterState *state)
 #if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
                 js_frame_begin_c(state);
 #endif
-                if ((uint32_t)next_sh->prop_size > cap) {
+                if ((uint32_t)next_sh->prop_size > cap || unlikely(!p->prop)) {
                     size_t need = sizeof(JSProperty) * (size_t)next_sh->prop_size;
                     JSProperty *new_prop = qjs_inline_property_realloc(ctx, p, need);
                     if (unlikely(!new_prop)) {
@@ -1209,44 +1214,47 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastGetArrayElStrObj(JSFrameRegisterState *state)
     JSString *str = JS_VALUE_GET_STRING(key_val);
     uint8_t *next_pc = pc + 1;
     uint32_t c_slot = 0, c_idx = 0, c_h = 0;
+    bool can_cache = false;
 
     if (likely(!obj->is_exotic && !str->is_wide_char &&
-               (str->atom_type == 0 || str->atom_type == JS_ATOM_TYPE_STRING) &&
-               js_str_key_cache_probe(rt, obj, str, &c_slot, &c_idx, &c_h))) {
-        JSValue v = obj->prop[c_slot].u.value;
-        if (likely(!JS_IsUninitialized(v))) {
-            sp[-2] = js_dup(v);
-            sp[-1] = JS_UNDEFINED;
-            state->pc = next_pc;
-            state->sp = sp - 1;
-            frame->saved_sp = sp - 1;
-            frame->sf.cur_pc = next_pc;
-            if (likely(JS_REF_COUNT(obj) > 1 && JS_REF_COUNT(str) > 1)) {
-                --JS_REF_COUNT(obj);
-                --JS_REF_COUNT(str);
+               (str->atom_type == 0 || str->atom_type == JS_ATOM_TYPE_STRING))) {
+        if (js_str_key_cache_probe(rt, obj, str, &c_slot, &c_idx, &c_h)) {
+            JSValue v = obj->prop[c_slot].u.value;
+            if (likely(!JS_IsUninitialized(v))) {
+                sp[-2] = js_dup(v);
+                sp[-1] = JS_UNDEFINED;
+                state->pc = next_pc;
+                state->sp = sp - 1;
+                frame->saved_sp = sp - 1;
+                frame->sf.cur_pc = next_pc;
+                if (likely(JS_REF_COUNT(obj) > 1 && JS_REF_COUNT(str) > 1)) {
+                    --JS_REF_COUNT(obj);
+                    --JS_REF_COUNT(str);
+                    if (!FRAME_CHECKPOINT(frame))
+                        frame->sf.cur_sp = NULL;
+                    return 2;
+                }
+                frame->sf.cur_sp = sp - 1;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+                js_frame_begin_c(state);
+#endif
+                if (JS_REF_COUNT(str) > 1)
+                    --JS_REF_COUNT(str);
+                else
+                    JS_FreeValue(ctx, key_val);
+                if (JS_REF_COUNT(obj) > 1)
+                    --JS_REF_COUNT(obj);
+                else
+                    JS_FreeValue(ctx, obj_val);
                 if (!FRAME_CHECKPOINT(frame))
                     frame->sf.cur_sp = NULL;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+                js_frame_finish_c(state);
+#endif
                 return 2;
             }
-            frame->sf.cur_sp = sp - 1;
-#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
-            js_frame_begin_c(state);
-#endif
-            if (JS_REF_COUNT(str) > 1)
-                --JS_REF_COUNT(str);
-            else
-                JS_FreeValue(ctx, key_val);
-            if (JS_REF_COUNT(obj) > 1)
-                --JS_REF_COUNT(obj);
-            else
-                JS_FreeValue(ctx, obj_val);
-            if (!FRAME_CHECKPOINT(frame))
-                frame->sf.cur_sp = NULL;
-#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
-            js_frame_finish_c(state);
-#endif
-            return 2;
         }
+        can_cache = !(str->len > 0 && str8(str)[0] >= '0' && str8(str)[0] <= '9');
     }
 
     frame->saved_sp = sp;
@@ -1256,7 +1264,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastGetArrayElStrObj(JSFrameRegisterState *state)
     js_frame_begin_c(state);
 #endif
     JSValue val = JS_UNDEFINED;
-    bool ok = js_try_get_property_string(ctx, obj_val, key_val, &val);
+    bool ok = js_try_get_property_string_miss(ctx, obj_val, key_val, &val, can_cache, c_idx, c_h);
     if (likely(ok)) {
         sp[-2] = val;
         sp[-1] = JS_UNDEFINED;
@@ -1302,6 +1310,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutArrayElStrObj(JSFrameRegisterState *state)
     JSString *str = JS_VALUE_GET_STRING(key_val);
     uint8_t *next_pc = pc + 1;
     uint32_t c_slot = 0, c_idx = 0, c_h = 0;
+    bool can_cache = false;
 
     if (likely(!obj->is_exotic && !str->is_wide_char &&
                (str->atom_type == 0 || str->atom_type == JS_ATOM_TYPE_STRING))) {
@@ -1356,11 +1365,13 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutArrayElStrObj(JSFrameRegisterState *state)
                 return 2;
             }
         }
-        if (likely(obj->extensible && !obj->is_prototype && sh->proto == NULL && sh->is_hashed &&
+        can_cache = !(str->len > 0 && str8(str)[0] >= '0' && str8(str)[0] <= '9');
+        if (likely(obj->extensible && !obj->is_prototype && sh->is_hashed &&
                    !sh->deleted_prop_count && JS_REF_COUNT(obj) > 1)) {
             bool may_num = false;
             JSAtom atom = js_find_existing_string_atom(rt, str, &may_num);
-            if (likely(!may_num && atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom))) {
+            if (likely(!may_num && atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom) &&
+                       js_proto_chain_clean_for_add(sh->proto, atom))) {
                 JSShape *next_sh = find_hashed_shape_prop(rt, sh, atom, JS_PROP_C_W_E);
                 if (likely(next_sh != NULL)) {
                     uint32_t cap =
@@ -1370,7 +1381,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutArrayElStrObj(JSFrameRegisterState *state)
                             :
 #endif
                             (uint32_t)sh->prop_size;
-                    if (likely((uint32_t)next_sh->prop_size <= cap)) {
+                    if (likely(obj->prop != NULL && (uint32_t)next_sh->prop_size <= cap)) {
                         obj->prop[sh->prop_count].u.value = val;
                         obj->shape = js_dup_shape(next_sh);
                         js_free_shape(rt, sh);
@@ -1412,7 +1423,7 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutArrayElStrObj(JSFrameRegisterState *state)
     js_frame_begin_c(state);
 #endif
     int out_ret = 0;
-    bool ok = js_try_set_property_string(ctx, obj_val, key_val, val, 0, &out_ret);
+    bool ok = js_try_set_property_string_miss(ctx, obj_val, key_val, val, 0, &out_ret, can_cache);
     if (likely(ok)) {
         sp[-3] = JS_UNDEFINED;
         sp[-2] = JS_UNDEFINED;
@@ -1447,4 +1458,115 @@ QJS_FAST_SLOW_OP_ATTR int JS_FastPutArrayElStrObj(JSFrameRegisterState *state)
     return 3;
 }
 #endif
+
+/* Fast OP_for_in_start: direct fast-resume C leaf avoiding interp_slow frame walks. */
+QJS_FAST_SLOW_OP_ATTR int JS_FastForInStart(JSFrameRegisterState *state)
+{
+    uint8_t *next_pc = state->pc + 1;
+    JSValue *sp = state->sp;
+    JSFrame *frame = state->frame;
+    JSContext *ctx = frame->bytecode->realm;
+    frame->saved_sp = sp;
+    frame->sf.cur_sp = sp;
+    frame->sf.cur_pc = next_pc;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+    js_frame_begin_c(state);
+#endif
+    int ret = js_for_in_start(ctx, sp);
+    if (unlikely(ret != 0)) {
+        state->exception_pending = true;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+        js_frame_finish_c(state);
+#endif
+        return JS_FrameInterpSlow(state);
+    }
+    state->pc = next_pc;
+    if (!FRAME_CHECKPOINT(frame))
+        frame->sf.cur_sp = NULL;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+    js_frame_finish_c(state);
+#endif
+    return 2;
+}
+
+/* Fast OP_copy_data_properties ({ ...src }): direct fast-resume C leaf avoiding interp_slow. */
+QJS_FAST_SLOW_OP_ATTR int JS_FastCopyDataProperties(JSFrameRegisterState *state)
+{
+    uint8_t *pc = state->pc;
+    uint8_t *next_pc = pc + 2;
+    int mask = pc[1];
+    JSValue *sp = state->sp;
+    JSFrame *frame = state->frame;
+    JSContext *ctx = frame->bytecode->realm;
+    frame->saved_sp = sp;
+    frame->sf.cur_sp = sp;
+    frame->sf.cur_pc = next_pc;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+    js_frame_begin_c(state);
+#endif
+    int ret = JS_CopyDataProperties(ctx, sp[-1 - (mask & 3)], sp[-1 - ((mask >> 2) & 7)],
+                                    sp[-1 - ((mask >> 5) & 7)], 0);
+    if (unlikely(ret != 0)) {
+        state->exception_pending = true;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+        js_frame_finish_c(state);
+#endif
+        return JS_FrameInterpSlow(state);
+    }
+    state->pc = next_pc;
+    if (!FRAME_CHECKPOINT(frame))
+        frame->sf.cur_sp = NULL;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+    js_frame_finish_c(state);
+#endif
+    return 2;
+}
+
+/* W4C: Fast OP_put_array_el on dense fast_array when overwritten element has rc == 1. */
+QJS_FAST_SLOW_OP_ATTR int JS_FastPutArrayElRcFree(JSFrameRegisterState *state)
+{
+    uint8_t *pc = state->pc;
+    uint8_t *next_pc = pc + 1;
+    JSValue *sp = state->sp;
+    JSFrame *frame = state->frame;
+    JSContext *ctx = frame->bytecode->realm;
+    JSValue obj_val = sp[-3];
+    JSValue key_val = sp[-2];
+    JSValue val = sp[-1];
+
+    if (unlikely(JS_VALUE_GET_TAG(obj_val) != JS_TAG_OBJECT ||
+                 JS_VALUE_GET_TAG(key_val) != JS_TAG_INT))
+        return 3;
+    JSObject *arr = JS_VALUE_GET_OBJ(obj_val);
+    uint32_t idx = (uint32_t)JS_VALUE_GET_INT(key_val);
+    if (unlikely(arr->class_id != JS_CLASS_ARRAY || !arr->fast_array || idx >= arr->u.array.count))
+        return 3;
+
+    JSValue *slot = &arr->u.array.u.values[idx];
+    JSValue old_val = *slot;
+    *slot = val;
+    sp[-3] = JS_UNDEFINED;
+    sp[-2] = JS_UNDEFINED;
+    sp[-1] = JS_UNDEFINED;
+    state->pc = next_pc;
+    state->sp = sp - 3;
+    frame->saved_sp = sp - 3;
+    frame->sf.cur_sp = sp - 3;
+    frame->sf.cur_pc = next_pc;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+    js_frame_begin_c(state);
+#endif
+    if (JS_VALUE_HAS_REF_COUNT(old_val))
+        JS_FreeValue(ctx, old_val);
+    if (likely(JS_REF_COUNT(arr) > 1))
+        --JS_REF_COUNT(arr);
+    else
+        JS_FreeValue(ctx, obj_val);
+    if (!FRAME_CHECKPOINT(frame))
+        frame->sf.cur_sp = NULL;
+#if defined(QJS_INTERP_FRAME_INTERNAL_ENTRY)
+    js_frame_finish_c(state);
+#endif
+    return 2;
+}
 #undef QJS_FAST_SLOW_OP_ATTR

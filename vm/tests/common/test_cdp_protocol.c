@@ -2183,6 +2183,25 @@ static void test_loopback_http_and_ws_server(void)
                           sizeof(ws_hdr)) == TEST_INVALID_SOCK &&
               strstr(ws_hdr, "403 Forbidden") != NULL,
           "T6 CSWSH https:// Origin rejected 403");
+    CHECK(test_ws_connect(port, ws_path, "Origin: null\r\n", ws_hdr, sizeof(ws_hdr)) ==
+                  TEST_INVALID_SOCK &&
+              strstr(ws_hdr, "403 Forbidden") != NULL,
+          "T6 CSWSH Origin: null rejected 403");
+    {
+        char long_origin[360];
+        memset(long_origin, 'a', 300);
+        long_origin[300] = '\0';
+        char hdr[400];
+        snprintf(hdr, sizeof(hdr), "Origin: http://%s.example\r\n", long_origin);
+        CHECK(test_ws_connect(port, ws_path, hdr, ws_hdr, sizeof(ws_hdr)) == TEST_INVALID_SOCK &&
+                  strstr(ws_hdr, "403 Forbidden") != NULL,
+              "T6 CSWSH >=256-byte Origin rejected 403");
+    }
+    CHECK(test_ws_connect(port, ws_path,
+                          "Origin: devtools://devtools\r\nOrigin: http://attacker.example\r\n",
+                          ws_hdr, sizeof(ws_hdr)) == TEST_INVALID_SOCK &&
+              strstr(ws_hdr, "403 Forbidden") != NULL,
+          "T6 CSWSH duplicate Origin rejected 403");
     CHECK(test_ws_connect(port, "/00000000-0000-4000-8000-000000000000", NULL, ws_hdr,
                           sizeof(ws_hdr)) == TEST_INVALID_SOCK &&
               strstr(ws_hdr, "404 Not Found") != NULL,
@@ -2735,7 +2754,7 @@ static void test_audit_m2_server_regressions(void)
     {
         JSRuntime *rt = JS_NewRuntime();
         JSContext *ctx = JS_NewContext(rt);
-        QJSTurboInfo ti0, ti_prof;
+        QJSTurboInfo ti0 = {0}, ti_prof = {0};
         QJSCdpServerOptions opts;
         QJSCdpSession *s;
         uint16_t port;
@@ -2842,7 +2861,7 @@ static void test_m4_cdp_profiler_and_heap_profiler(void)
 {
     JSRuntime *rt = JS_NewRuntime();
     JSContext *ctx = JS_NewContext(rt);
-    QJSTurboInfo ti0, ti_cur;
+    QJSTurboInfo ti0 = {0}, ti_cur = {0};
     MemHarness h;
     QJSCdpSession *s;
     const char *resp;
@@ -2988,11 +3007,23 @@ static void test_m4_cdp_profiler_and_heap_profiler(void)
     {
         size_t mi;
         int chunk_events = 0, prog_finished = 0, saw_marker = 0, saw_fffd = 0;
+        int saw_trace_fn_fields = 0, saw_trace_node_fields = 0;
+        int saw_sample_fields = 0, saw_location_fields = 0, saw_extra_native = 0;
         for (mi = 0; mi < h.count; mi++) {
             if (strstr(h.msgs[mi].json, "\"HeapProfiler.addHeapSnapshotChunk\"") != NULL) {
                 chunk_events++;
                 if (strstr(h.msgs[mi].json, "hp_marker_77") != NULL)
                     saw_marker = 1;
+                if (strstr(h.msgs[mi].json, "trace_function_info_fields") != NULL)
+                    saw_trace_fn_fields = 1;
+                if (strstr(h.msgs[mi].json, "trace_node_fields") != NULL)
+                    saw_trace_node_fields = 1;
+                if (strstr(h.msgs[mi].json, "sample_fields") != NULL)
+                    saw_sample_fields = 1;
+                if (strstr(h.msgs[mi].json, "location_fields") != NULL)
+                    saw_location_fields = 1;
+                if (strstr(h.msgs[mi].json, "extra_native_bytes") != NULL)
+                    saw_extra_native = 1;
                 if (strstr(h.msgs[mi].json, "\xEF\xBF\xBD") != NULL ||
                     strstr(h.msgs[mi].json, "\\ufffd") != NULL ||
                     strstr(h.msgs[mi].json, "\\uFFFD") != NULL)
@@ -3006,6 +3037,9 @@ static void test_m4_cdp_profiler_and_heap_profiler(void)
         CHECK(chunk_events >= 3, "T8-M4 emitted >= 3 addHeapSnapshotChunk events");
         CHECK(prog_finished == 1, "T8-M4 emitted finished progress event");
         CHECK(saw_marker == 1, "T8-M4 snapshot chunks contain hp_marker_77");
+        CHECK(saw_trace_fn_fields == 1 && saw_trace_node_fields == 1 && saw_sample_fields == 1 &&
+                  saw_location_fields == 1 && saw_extra_native == 1,
+              "T8-M4 snapshot emits required Chrome DevTools V8 meta fields");
         CHECK(saw_fffd == 0, "T8-M4 P1-03 zero U+FFFD corruption across UTF-8 chunk seams");
     }
 
@@ -3187,9 +3221,16 @@ static void test_cdp_embedder_hooks_and_serverless_controls(void)
           "T9-EMB HeapProfiler.takeHeapSnapshot aborted by embedder hook");
     spy.abort_snapshots = 0;
 
-    /* Enable Debugger, trigger pause, pump aborts output + terminates from pause. */
+    /* Enable Debugger, verify Runtime.getIsolateId and session-unique debuggerId. */
+    char dbg_id_1[64] = {0}, iso_id_1[64] = {0};
+    resp = dispatch_and_get(s, &h, 60, "{\"id\":60,\"method\":\"Runtime.getIsolateId\"}");
+    CHECK(resp != NULL && extract_json_field_str(resp, "id", iso_id_1, sizeof(iso_id_1)) &&
+              strncmp(iso_id_1, "qjs-iso-", 8) == 0,
+          "T9-EMB Runtime.getIsolateId returns session id");
     resp = dispatch_and_get(s, &h, 6, "{\"id\":6,\"method\":\"Debugger.enable\"}");
-    CHECK(resp != NULL && strstr(resp, "\"debuggerId\"") != NULL, "T9-EMB Debugger.enable");
+    CHECK(resp != NULL && extract_json_field_str(resp, "debuggerId", dbg_id_1, sizeof(dbg_id_1)) &&
+              strncmp(dbg_id_1, "qjs-dbg-", 8) == 0,
+          "T9-EMB Debugger.enable");
     CHECK(QJS_CdpRequestFastPause(s) == 1, "T9-EMB QJS_CdpRequestFastPause signaled");
 
     size_t count_before = h.count;
@@ -3221,8 +3262,15 @@ static void test_cdp_embedder_hooks_and_serverless_controls(void)
         s2 = QJS_CdpCreate(ctx2, harness_send_cb, spy_terminate_pump, &h2);
         CHECK(s2 != NULL, "T9-P1-4 QJS_CdpCreate");
         CHECK(QJS_CdpOnClientConnected(s2) == 0, "T9-P1-4 connect");
+        char dbg_id_2[64] = {0}, iso_id_2[64] = {0};
+        r2 = dispatch_and_get(s2, &h2, 100, "{\"id\":100,\"method\":\"Runtime.getIsolateId\"}");
+        CHECK(r2 != NULL && extract_json_field_str(r2, "id", iso_id_2, sizeof(iso_id_2)) &&
+                  strncmp(iso_id_2, "qjs-iso-", 8) == 0 && strcmp(iso_id_1, iso_id_2) != 0,
+              "T9-P1-4 Runtime.getIsolateId unique across concurrent sessions");
         r2 = dispatch_and_get(s2, &h2, 1, "{\"id\":1,\"method\":\"Debugger.enable\"}");
-        CHECK(r2 != NULL && strstr(r2, "\"debuggerId\"") != NULL, "T9-P1-4 Debugger.enable");
+        CHECK(r2 != NULL && extract_json_field_str(r2, "debuggerId", dbg_id_2, sizeof(dbg_id_2)) &&
+                  strncmp(dbg_id_2, "qjs-dbg-", 8) == 0 && strcmp(dbg_id_1, dbg_id_2) != 0,
+              "T9-P1-4 Debugger.enable debuggerId unique across concurrent sessions");
         r2 = dispatch_and_get(
             s2, &h2, 2,
             "{\"id\":2,\"method\":\"Debugger.setPauseOnExceptions\",\"params\":{\"state\":\"uncaught\"}}");
@@ -3374,6 +3422,281 @@ static void test_cdp_embedder_hooks_and_serverless_controls(void)
     JS_FreeRuntime(rt);
 }
 
+static void test_audit_cdp_regressions(void)
+{
+    /* C-01: Disconnected console_ring purge on context destroy + s->ctx cleared on primary ctx free */
+    {
+        JSRuntime *rt = JS_NewRuntime();
+        JSContext *primary = JS_NewContext(rt);
+        JSContext *temp = JS_NewContext(rt);
+        MemHarness h;
+        QJSCdpSession *s;
+        const char *resp;
+
+        harness_init(&h);
+        s = QJS_CdpCreate(primary, harness_send_cb, NULL, &h);
+        CHECK(s != NULL, "T10-C01 QJS_CdpCreate");
+        /* Emit console entry referencing primary while disconnected, then destroy primary. */
+        {
+            JSValue null_obj = eval_ok(primary, "Object.create(null)", "c01_obj.js");
+            QJS_CdpEmitConsoleAPI(s, "log", 1, &null_obj);
+            JS_FreeValue(primary, null_obj);
+        }
+        JS_FreeContext(primary);
+        JS_RunGC(rt);
+
+        /* Reconnect after primary ctx was destroyed: Runtime.enable must not UAF console_ring,
+         * and HeapProfiler commands must fail gracefully instead of dereferencing freed s->ctx. */
+        CHECK(QJS_CdpOnClientConnected(s) == 0, "T10-C01 connect after primary ctx destroyed");
+        resp = dispatch_and_get(s, &h, 1, "{\"id\":1,\"method\":\"Runtime.enable\"}");
+        CHECK(resp != NULL && strstr(resp, "\"result\":{}") != NULL,
+              "T10-C01 Runtime.enable replays purged console_ring safely");
+        resp =
+            dispatch_and_get(s, &h, 2, "{\"id\":2,\"method\":\"HeapProfiler.takeHeapSnapshot\"}");
+        CHECK(resp != NULL && strstr(resp, "\"error\":") != NULL,
+              "T10-C01 HeapProfiler.takeHeapSnapshot errors cleanly on NULL s->ctx");
+        resp = dispatch_and_get(
+            s, &h, 3,
+            "{\"id\":3,\"method\":\"HeapProfiler.getObjectByHeapObjectId\",\"params\":{\"objectId\":\"1\"}}");
+        CHECK(resp != NULL && strstr(resp, "\"error\":") != NULL,
+              "T10-C01 HeapProfiler.getObjectByHeapObjectId errors cleanly on NULL s->ctx");
+
+        QJS_CdpOnClientDisconnected(s);
+        QJS_CdpDestroy(s);
+        harness_free(&h);
+        JS_FreeContext(temp);
+        JS_FreeRuntime(rt);
+    }
+
+    /* S-02 + F-06: CallArgument BigInt no-eval, >94-digit BigInt preview, returnByValue array */
+    {
+        JSRuntime *rt = JS_NewRuntime();
+        JSContext *ctx = JS_NewContext(rt);
+        MemHarness h;
+        QJSCdpSession *s;
+        const char *resp;
+        char oid[64] = {0};
+
+        harness_init(&h);
+        s = QJS_CdpCreate(ctx, harness_send_cb, NULL, &h);
+        CHECK(QJS_CdpOnClientConnected(s) == 0, "T10-S02 connect");
+        resp = dispatch_and_get(s, &h, 1, "{\"id\":1,\"method\":\"Runtime.enable\"}");
+        CHECK(resp != NULL && strstr(resp, "\"result\":{}") != NULL, "T10-S02 Runtime.enable");
+
+        /* Create a target object to callFunctionOn. */
+        resp = dispatch_and_get(
+            s, &h, 2,
+            "{\"id\":2,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"({ok:1})\"}}");
+        CHECK(resp != NULL, "T10-S02 eval target obj");
+        {
+            const char *p = strstr(resp, "\"objectId\":\"");
+            CHECK(p != NULL, "T10-S02 objectId found");
+            if (p) {
+                p += 12;
+                size_t k = 0;
+                while (*p && *p != '"' && k + 1 < sizeof(oid))
+                    oid[k++] = *p++;
+                oid[k] = '\0';
+            }
+        }
+
+        /* Malicious unserializableValue ending in 'n' must be rejected with ZERO side effects. */
+        {
+            char req[512];
+            snprintf(
+                req, sizeof(req),
+                "{\"id\":3,\"method\":\"Runtime.callFunctionOn\",\"params\":{"
+                "\"objectId\":\"%s\",\"functionDeclaration\":\"function(x){return String(x);}\","
+                "\"arguments\":[{\"unserializableValue\":\"globalThis.__s02_pwn=1;0n\"}]}}",
+                oid);
+            resp = dispatch_and_get(s, &h, 3, req);
+            CHECK(resp != NULL && strstr(resp, "\"error\":") != NULL,
+                  "T10-S02 malicious unserializableValue rejected");
+            JSValue chk = eval_ok(ctx, "typeof globalThis.__s02_pwn === 'undefined'", "s02_chk.js");
+            CHECK(JS_ToBool(ctx, chk) == 1, "T10-S02 no eval side effect executed");
+            JS_FreeValue(ctx, chk);
+        }
+
+        /* Legitimate BigInt literal parses cleanly without eval. */
+        {
+            char req[512];
+            snprintf(
+                req, sizeof(req),
+                "{\"id\":4,\"method\":\"Runtime.callFunctionOn\",\"params\":{"
+                "\"objectId\":\"%s\",\"functionDeclaration\":\"function(x){return (x+1n).toString();}\","
+                "\"arguments\":[{\"unserializableValue\":\"123456789012345678901234567890n\"}]}}",
+                oid);
+            resp = dispatch_and_get(s, &h, 4, req);
+            CHECK(resp != NULL && strstr(resp, "123456789012345678901234567891") != NULL,
+                  "T10-S02 valid BigInt unserializableValue works");
+        }
+
+        /* F-06: >94-digit BigInt ObjectPreview retains trailing '...n'. */
+        resp =
+            dispatch_and_get(s, &h, 5,
+                             "{\"id\":5,\"method\":\"Runtime.evaluate\",\"params\":{"
+                             "\"expression\":\"({big: 10n ** 120n})\",\"generatePreview\":true}}");
+        CHECK(resp != NULL && strstr(resp, "...n\"") != NULL,
+              "T10-F06 >94-digit BigInt preview preserves '...n' suffix");
+
+        /* F-06: returnByValue on array containing function and symbol maps them to null. */
+        resp = dispatch_and_get(
+            s, &h, 6,
+            "{\"id\":6,\"method\":\"Runtime.evaluate\",\"params\":{"
+            "\"expression\":\"[1, function(){}, Symbol('x'), 2]\",\"returnByValue\":true}}");
+        CHECK(resp != NULL && strstr(resp, "\"value\":[1,null,null,2]") != NULL,
+              "T10-F06 returnByValue array maps function/symbol to null");
+
+        QJS_CdpOnClientDisconnected(s);
+        QJS_CdpDestroy(s);
+        harness_free(&h);
+        JS_FreeContext(ctx);
+        JS_FreeRuntime(rt);
+    }
+
+    /* P1 CDP lifecycle: standby session alive & destroyed must not clobber active session's
+     * executionContextDestroyed callbacks, while standby still clears its ctx if primary frees. */
+    {
+        JSRuntime *rt = JS_NewRuntime();
+        JSContext *main_ctx = JS_NewContext(rt);
+        MemHarness ha, hb, hc;
+        QJSCdpSession *active, *standby, *standby2;
+        const char *resp;
+        JSContext *extra;
+
+        harness_init(&ha);
+        harness_init(&hb);
+        harness_init(&hc);
+
+        active = QJS_CdpCreate(main_ctx, harness_send_cb, NULL, &ha);
+        CHECK(active != NULL, "T10-P1 active session created");
+        CHECK(QJS_CdpOnClientConnected(active) == 0, "T10-P1 active connected");
+        resp = dispatch_and_get(active, &ha, 1, "{\"id\":1,\"method\":\"Runtime.enable\"}");
+        CHECK(resp != NULL && strstr(resp, "\"error\":") == NULL, "T10-P1 Runtime.enable ok");
+
+        /* Phase 0: baseline active session observes extra context create + destroy. */
+        harness_clear_msgs(&ha);
+        extra = JS_NewContext(rt);
+        CHECK(extra != NULL, "T10-P1 baseline extra ctx");
+        JS_FreeContext(extra);
+        JS_RunGC(rt);
+        CHECK(harness_find_event(&ha, "Runtime.executionContextCreated") != NULL &&
+                  harness_find_event(&ha, "Runtime.executionContextDestroyed") != NULL,
+              "T10-P1 baseline active sees created + destroyed");
+
+        /* Phase 1: create unconnected standby B; while B is ALIVE, active A must still see both. */
+        standby = QJS_CdpCreate(main_ctx, harness_send_cb, NULL, &hb);
+        CHECK(standby != NULL, "T10-P1 standby B created");
+        harness_clear_msgs(&ha);
+        harness_clear_msgs(&hb);
+        extra = JS_NewContext(rt);
+        CHECK(extra != NULL, "T10-P1 standby-alive extra ctx");
+        JS_FreeContext(extra);
+        JS_RunGC(rt);
+        CHECK(harness_find_event(&ha, "Runtime.executionContextCreated") != NULL &&
+                  harness_find_event(&ha, "Runtime.executionContextDestroyed") != NULL,
+              "T10-P1 while standby B is alive, active A still sees created + destroyed");
+        CHECK(hb.count == 0, "T10-P1 unconnected standby B emits no events");
+
+        /* Phase 2: destroy standby B; active A must STILL see created + destroyed. */
+        QJS_CdpDestroy(standby);
+        harness_clear_msgs(&ha);
+        extra = JS_NewContext(rt);
+        CHECK(extra != NULL, "T10-P1 after-standby-destroy extra ctx");
+        JS_FreeContext(extra);
+        JS_RunGC(rt);
+        CHECK(harness_find_event(&ha, "Runtime.executionContextCreated") != NULL &&
+                  harness_find_event(&ha, "Runtime.executionContextDestroyed") != NULL,
+              "T10-P1 after standby B destroyed, active A still sees created + destroyed");
+
+        /* Phase 3: >8 concurrent standby sessions (12 total) still all receive destroy
+         * notifications with zero allocation, and standby C clears its primary ctx on free. */
+        {
+            QJSCdpSession *many[11];
+            MemHarness hm[11];
+            int k;
+            for (k = 0; k < 11; k++) {
+                harness_init(&hm[k]);
+                many[k] = QJS_CdpCreate(main_ctx, harness_send_cb, NULL, &hm[k]);
+                CHECK(many[k] != NULL, "T10-P1 many standby session created");
+            }
+            harness_clear_msgs(&ha);
+            extra = JS_NewContext(rt);
+            CHECK(extra != NULL, "T10-P1 12-listener extra ctx");
+            JS_FreeContext(extra);
+            JS_RunGC(rt);
+            CHECK(harness_find_event(&ha, "Runtime.executionContextCreated") != NULL &&
+                      harness_find_event(&ha, "Runtime.executionContextDestroyed") != NULL,
+                  "T10-P1 active A receives events with 12 registered listeners");
+
+            standby2 = many[10];
+            QJS_CdpOnClientDisconnected(active);
+            QJS_CdpDestroy(active);
+            JS_FreeContext(main_ctx);
+            JS_RunGC(rt);
+            CHECK(QJS_CdpOnClientConnected(standby2) == 0,
+                  "T10-P1 12th listener standby C connects cleanly after primary ctx freed");
+            resp = dispatch_and_get(standby2, &hm[10], 2,
+                                    "{\"id\":2,\"method\":\"HeapProfiler.takeHeapSnapshot\"}");
+            CHECK(resp != NULL && strstr(resp, "\"error\":") != NULL,
+                  "T10-P1 12th listener standby C cleared its primary ctx on free (no UAF)");
+            QJS_CdpOnClientDisconnected(standby2);
+            for (k = 0; k < 11; k++) {
+                QJS_CdpDestroy(many[k]);
+                harness_free(&hm[k]);
+            }
+        }
+        harness_free(&ha);
+        harness_free(&hb);
+        harness_free(&hc);
+        JS_FreeRuntime(rt);
+    }
+
+#if !defined(__EMSCRIPTEN__) && !defined(__wasi__) && !defined(_WIN32)
+    /* F-05: 127.0.0.2 loopback binding accepts Host: 127.0.0.2:<port> with 200 OK. */
+    {
+        CHECK(test_net_init() == 0, "T10-F05 net init");
+        JSRuntime *rt = JS_NewRuntime();
+        JSContext *ctx = JS_NewContext(rt);
+        QJSCdpServerOptions opts;
+        QJSCdpSession *s;
+        QJS_CdpServerOptionsInit(&opts);
+        opts.host = "127.0.0.2";
+        opts.port = 0;
+        opts.silent_banner = 1;
+        s = QJS_CdpStartServer(ctx, &opts);
+        if (s != NULL) {
+            uint16_t port = QJS_CdpGetBoundPort(s);
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            struct sockaddr_in sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.sin_family = AF_INET;
+            sa.sin_port = htons(port);
+            inet_pton(AF_INET, "127.0.0.2", &sa.sin_addr);
+            if (fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
+                char req[256], resp[1024];
+                int n;
+                snprintf(req, sizeof(req),
+                         "GET /json/version HTTP/1.1\r\nHost: 127.0.0.2:%" PRIu16 "\r\n\r\n", port);
+                (void)send(fd, req, strlen(req), 0);
+                n = (int)recv(fd, resp, sizeof(resp) - 1, 0);
+                if (n > 0) {
+                    resp[n] = '\0';
+                    CHECK(strstr(resp, "200 OK") != NULL,
+                          "T10-F05 Host: 127.0.0.2 accepted 200 OK");
+                }
+            }
+            if (fd >= 0)
+                close(fd);
+            QJS_CdpStopServer(s);
+        }
+        JS_FreeContext(ctx);
+        JS_FreeRuntime(rt);
+        test_net_cleanup();
+    }
+#endif
+}
+
 int main(void)
 {
     CHECK(QJS_DebugIsSupported() == 1, "QJS_DebugIsSupported == 1");
@@ -3386,6 +3709,7 @@ int main(void)
     test_audit_m2_protocol_regressions();
     test_m4_cdp_profiler_and_heap_profiler();
     test_cdp_embedder_hooks_and_serverless_controls();
+    test_audit_cdp_regressions();
 #if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
     test_loopback_http_and_ws_server();
     test_audit_m2_server_regressions();

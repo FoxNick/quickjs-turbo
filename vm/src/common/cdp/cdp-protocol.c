@@ -215,6 +215,9 @@ static void cdp_emit_console_entry(QJSCdpSession *s, const CdpConsoleEntry *e)
     if (!e->type)
         return;
 
+    if (!(e->ctx ? e->ctx : s->ctx))
+        return;
+
     if (s->runtime_enabled) {
         int first = 1;
         cdp_sb_init(&sb);
@@ -840,12 +843,14 @@ static QJSDebugResumeAction cdp_on_pause(JSContext *ctx, const QJSDebugPauseInfo
 
     if (s->async_stack_depth > 0 && s->active_async_depth > 0) {
         uint64_t aid = s->active_async_stack[s->active_async_depth - 1];
-        uint32_t j;
-        for (j = 0; j < CDP_ASYNC_RING_CAP; j++) {
-            if (s->async_ring[j].async_id == aid) {
-                cdp_sb_key(&sb, "asyncStackTrace", &first_top);
-                cdp_write_async_stack_trace(&sb, s, aid, s->async_stack_depth);
-                break;
+        if (aid != 0) {
+            uint32_t j;
+            for (j = 0; j < CDP_ASYNC_RING_CAP; j++) {
+                if (s->async_ring[j].async_id == aid) {
+                    cdp_sb_key(&sb, "asyncStackTrace", &first_top);
+                    cdp_write_async_stack_trace(&sb, s, aid, s->async_stack_depth);
+                    break;
+                }
             }
         }
     }
@@ -887,9 +892,12 @@ static void cdp_on_context_destroyed(JSContext *ctx, void *opaque)
     cdp_handle_release_context(s, ctx);
     cdp_console_ring_clear_context(s, ctx);
     cdp_compiled_scripts_release_context(s, ctx);
-    if (s->console_ref_box && ctx == s->ctx) {
-        s->console_ref_box->session = NULL;
-        s->console_ref_box = NULL;
+    if (ctx == s->ctx) {
+        if (s->console_ref_box) {
+            s->console_ref_box->session = NULL;
+            s->console_ref_box = NULL;
+        }
+        s->ctx = NULL;
     }
 
     for (i = 0; i < s->exec_ctx_len; i++) {
@@ -1103,7 +1111,7 @@ QJS_CDP_EXTERN void QJS_CdpEmitConsoleAPI(QJSCdpSession *session, const char *ty
     CdpStrBuf stack_sb;
     int i;
 
-    if (!session || !type || !type[0])
+    if (!session || !session->ctx || !type || !type[0])
         return;
 
     slot = cdp_console_ring_push_slot(session);
@@ -1154,7 +1162,18 @@ QJS_CDP_EXTERN QJSCdpSession *QJS_CdpCreate(JSContext *ctx, QJSCdpSendFn send_fn
     s->opaque = opaque;
     s->execution_context_id = 1;
     cdp_profiler_init(s);
+    if (QJS_DebugAddContextDestroyedCallback(s->rt, cdp_on_context_destroyed, s) < 0) {
+        cdp_profiler_free(s);
+        QJS_DebugReleaseScripts(s->script_registry);
+        free(s);
+        return NULL;
+    }
     return s;
+}
+
+QJS_CDP_EXTERN void *QJS_CdpGetOpaque(const QJSCdpSession *session)
+{
+    return session ? session->opaque : NULL;
 }
 
 QJS_CDP_EXTERN int QJS_CdpOnClientConnected(QJSCdpSession *session)
@@ -1170,7 +1189,7 @@ QJS_CDP_EXTERN int QJS_CdpOnClientConnected(QJSCdpSession *session)
         cbs.struct_size = (uint32_t)sizeof(cbs);
         cbs.on_pause = cdp_on_pause;
         cbs.on_script_parsed = cdp_on_script_parsed;
-        cbs.on_context_destroyed = cdp_on_context_destroyed;
+        cbs.on_context_destroyed = NULL;
         cbs.on_promise_rejection = cdp_on_promise_rejection;
         cbs.on_shutdown = cdp_on_shutdown;
         cbs.on_sample = cdp_on_sample;
@@ -1292,6 +1311,9 @@ QJS_CDP_EXTERN void QJS_CdpDestroy(QJSCdpSession *session)
 {
     if (!session)
         return;
+    if (session->rt)
+        (void)QJS_DebugRemoveContextDestroyedCallback(session->rt, cdp_on_context_destroyed,
+                                                      session);
     if (session->console_ref_box) {
         session->console_ref_box->session = NULL;
         session->console_ref_box = NULL;
@@ -2037,6 +2059,10 @@ static void cdp_cmd_debugger_eval_on_frame(QJSCdpSession *s, const CdpJsonVal *i
         return;
     }
 
+    if (!s->ctx) {
+        cdp_send_error(s, id_val, -32000, "Execution context is no longer available");
+        return;
+    }
     if (QJS_DebugEvalInFrame(s->ctx, frame_idx, expr, expr_len, &er) < 0) {
         cdp_send_error(s, id_val, -32000, "Frame evaluation failed");
         return;
@@ -2088,6 +2114,10 @@ static void cdp_cmd_debugger_set_variable_value(QJSCdpSession *s, const CdpJsonV
         cdp_parse_call_frame_id(cf_id, &sid, &frame_idx) < 0 ||
         sid != QJS_DebugGetSessionId(s->rt)) {
         cdp_send_error(s, id_val, -32602, "Invalid setVariableValue parameters");
+        return;
+    }
+    if (!s->ctx) {
+        cdp_send_error(s, id_val, -32000, "Execution context is no longer available");
         return;
     }
     if (cdp_parse_call_argument(s, s->ctx, new_val_obj, &val) < 0) {
@@ -2227,6 +2257,11 @@ QJS_CDP_EXTERN int QJS_CdpDispatch(QJSCdpSession *session, const char *json, siz
         int d = cdp_json_get_int(params, "maxDepth", 0, NULL);
         cdp_set_async_stack_depth(session, d);
         cdp_send_result(session, id_val, "{}", 2);
+    } else if (strcmp(method, "Runtime.getIsolateId") == 0) {
+        char iso_buf[64];
+        int n = snprintf(iso_buf, sizeof(iso_buf), "{\"id\":\"qjs-iso-%" PRIxPTR "\"}",
+                         (uintptr_t)session);
+        cdp_send_result(session, id_val, iso_buf, n > 0 ? (size_t)n : 0);
     } else if (strcmp(method, "Runtime.setCustomObjectFormatterEnabled") == 0 ||
                strcmp(method, "Runtime.setMaxCallStackSizeToCapture") == 0 ||
                strcmp(method, "Runtime.addBinding") == 0 ||
@@ -2235,6 +2270,8 @@ QJS_CDP_EXTERN int QJS_CdpDispatch(QJSCdpSession *session, const char *json, siz
     }
     /* --- Debugger domain --- */
     else if (strcmp(method, "Debugger.enable") == 0) {
+        char dbg_buf[64];
+        int n;
         uint32_t count, i;
         session->debugger_enabled = 1;
         cdp_sync_pause_gate(session);
@@ -2247,7 +2284,9 @@ QJS_CDP_EXTERN int QJS_CdpDispatch(QJSCdpSession *session, const char *json, siz
                     cdp_emit_script_parsed(session, &si);
             }
         }
-        cdp_send_result(session, id_val, "{\"debuggerId\":\"qjs-dbg-1\"}", 26);
+        n = snprintf(dbg_buf, sizeof(dbg_buf), "{\"debuggerId\":\"qjs-dbg-%" PRIxPTR "\"}",
+                     (uintptr_t)session);
+        cdp_send_result(session, id_val, dbg_buf, n > 0 ? (size_t)n : 0);
     } else if (strcmp(method, "Debugger.disable") == 0) {
         session->debugger_enabled = 0;
         cdp_sync_pause_gate(session);

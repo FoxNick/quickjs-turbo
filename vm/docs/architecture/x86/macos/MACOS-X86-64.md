@@ -1,10 +1,10 @@
 # macOS x86-64 Native Mach-O ASM VM (`MACOS_X86_64`)
 
-The `v0.17.0-turbo.9` macOS x86-64 alignment cohort was measured on real Intel Mac hardware (2026-12-05) and integrated into `perf-site` and [macos-x86_64.md](../../../benchmarks/turbo.9/macos-x86_64.md). Release SDKs: [v0.17.0-turbo.9](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.17.0-turbo.9). Historical `v0.17.0-turbo.8`, `v0.17.0-turbo.5`, and `v0.15.1` runs remain dated below.
+The `v0.17.0-turbo.11` macOS x86-64 cohort (V8-v7, `micro56`, and JetStream-17) was freshly measured on real Intel Mac hardware (2026-12-09, `main@6508eee`, [turbo.11/macos-x86_64.md](../../../benchmarks/turbo.11/macos-x86_64.md)). The 8-platform `perf-site` cohort includes this run alongside the other platforms. Historical `v0.17.0-turbo.10`, `v0.17.0-turbo.9`, `v0.17.0-turbo.8`, `v0.17.0-turbo.5`, and `v0.15.1` runs remain dated below.
 
 ## Overview
 
-`MACOS_X86_64` provides the native Mach-O register-frame assembly VM for Intel macOS (Darwin x86-64 LP64) with Apple Clang 15+ and Xcode Command Line Tools (`otool`, `dwarfdump`). On Apple Silicon, `AUTO` selects `MACOS_ARM64` when its requirements are met (see [MACOS-ARM64-RELEASE.md](../../arm64/MACOS-ARM64-RELEASE.md) and [APPLE-CMAKE.md](../../common/APPLE-CMAKE.md)). Sanitizer and instrumented fuzz builds use `PORTABLE`.
+`MACOS_X86_64` provides the native Mach-O register-frame assembly VM for Intel macOS (Darwin x86-64 LP64) with Apple Clang 15+ and Xcode Command Line Tools (`otool`, `dwarfdump`). On Apple Silicon, `AUTO` selects `MACOS_ARM64` when its requirements are met (see [MACOS-ARM64-RELEASE.md](../../arm64/MACOS-ARM64-RELEASE.md) and [APPLE-CMAKE.md](../../common/APPLE-CMAKE.md)). Default sanitizer builds without `-DQJS_SANITIZE_NATIVE_VM=ON`, TSan/MSan, and instrumented fuzz builds use `PORTABLE` (see [STABILITY-TESTING.md](../../common/STABILITY-TESTING.md) for native VM sanitizer support).
 
 ## Build and Mechanism
 
@@ -17,15 +17,22 @@ bash vm/tools/x86/macos/build/product-macos.sh build/macos-x86_64 out/sdk-macos-
 
 ## Verification & Benchmarks
 
-### `v0.17.0-turbo.9` Alignment (2026-12-05, Apple Clang 15.0, Darwin 22.6.0, Core i5-7360U)
+### `v0.17.0-turbo.11` Refresh (2026-12-09, `main@6508eee`, Apple Clang 15.0, Darwin 22.6.0, Core i5-7360U)
+
+- Full 6-engine same-host cohort ([turbo.11/macos-x86_64.md](../../../benchmarks/turbo.11/macos-x86_64.md) · [macos-x86_64.json](../../../benchmarks/turbo.11/macos-x86_64.json), `MacBookPro14,1`, Core i5-7360U, serial under `caffeinate -ims` with Darwin `THREAD_AFFINITY_POLICY` tag 1, alternating forward/reverse blocks):
+  - **V8-v7** (4 blocks): **`2,060.6`** (`density 2,066.3`; **`+0.70%`** vs same-session `v0.17.0-turbo.10` `2,046.3`, winning `6/8` subtests including `NavierStokes +4.77%`, `Splay +2.85%`, `EarleyBoyer +1.45%`, `RegExp +0.27%`; `94.0%` of Node `v26.4.0 --jitless` `2,191.0` at `1.97×` lower peak RSS [`179.5` vs `354.0 MiB`]; `2.01×` stock NG `1,024.3` [`8/8`]; `1.71×` Bellard `1,201.8` [`8/8`]).
+  - **JetStream-17** (102/102 exact compat checks + 2 bench blocks): **`148.57 ms`** (`density 148.19 ms`; **`-1.70%`** vs `v0.17.0-turbo.10` `151.14 ms` [`10/17` wins]; `1.74×` stock NG `258.94 ms` [`17/17` sweep]; `1.58×` Bellard `234.32 ms` [`17/17` sweep]; `81.8%` of Node `v26.4.0 --jitless` `121.50 ms` [`4/17` wins: `crypto`, `bigint-noble-ed25519`, `lazy-collections`, `js-tokens`] at `6.06×` lower median peak RSS [`12.08` vs `73.24 MiB`, below both stock NG `13.24 MiB` and Bellard `13.16 MiB`]; `typescript-octane` peak RSS drops `-6.2%` [`155.37 -> 145.67 MiB`, `-45.2%` below Node's `265.71 MiB`]).
+  - **`micro56`** (6 blocks): **`44.52 ns/op`** (`sort_bench 0.820`, `density 44.56 ns/op`; `96.8%` of Node `43.09 ns/op`, `1.75×` stock NG `78.12`, `1.64×` Bellard `72.87`).
+
+### `v0.17.0-turbo.9` Alignment & Refresh (2026-12-07, `main@3081acec`, Apple Clang 15.0, Darwin 22.6.0, Core i5-7360U)
 
 - `adapt_macho.py` adapts `35` C/H files, `33` includes (SHA-256 verified), and `3` assembly files, enforcing `always_inline` on `qjs_json_buf_ensure8` and `qjs_json_putc8_fast` (eliminating out-of-line JSON serializer calls emitted by Apple Clang 15, cutting mixed-Date `JSON.stringify` latency `-3.8%` [`7.76 -> 7.46 µs`] across 4/4 alternating rounds).
 - `record-native.py` verifies all `18` `QJS_FAST_SLOW_OP_ATTR` C leaves and `12` Wave L1–L3 ASM opt stubs inside `__TEXT,__qjs_opt` (`S_ATTR_PURE_INSTRUCTIONS`, placed before `__TEXT,__const`), `__TEXT,__qjs_cspc` (`S_ATTR_PURE_INSTRUCTIONS` containing `qjs_linux_charcodeat_private` and `qjs_linux_math_imul_private`), `JS_LinuxHostExtraFast`, and exact Mach-O symbol address identity across all `8` `qjs_linux_core_*` aliases.
 - Full native CTest (`QJS_DEBUGGER=OFF`, `-DQJS_FRAME_BUILD_TESTS=ON`): `976/976` passed, plus zero-Python `QJS_USE_PREGEN_ASM=ON` build (`136` files), `test_macho_x86.py`, `validate_layout.py --require-native`, `test_arch_boundaries.py`, and `515/515` source receipts (`0` stale).
-- Full 6-engine same-host release cohort ([macos-x86_64.md](../../../benchmarks/turbo.9/macos-x86_64.md) · [macos-x86_64.json](../../../benchmarks/turbo.9/macos-x86_64.json), `MacBookPro14,1`, Core i5-7360U, serial under `caffeinate -ims`, alternating forward/reverse blocks):
-  - **JetStream-17** (102 compat checks + 2 bench blocks): **`151.05 ms`** (`density 150.82 ms`; **`-2.17%`** vs `v0.17.0-turbo.8` `154.41 ms` [`13/17` wins: `js-tokens -9.41%`, `async-fs -8.70%`, `prettier-wtb -4.58%`, `acorn-wtb -4.19%`, `pdfjs -4.01%`]; `1.72×` stock NG `260.08 ms` [`17/17` sweep]; `1.56×` Bellard `235.36 ms` [`16/17`]; `81.1%` of Node `v26.4.0 --jitless` `122.50 ms` [`4/17` wins: `crypto 1.48×`, `lazy-collections 1.32×`, `bigint-noble-ed25519 1.32×`, `js-tokens 1.13×`] at `6.66×` lower median peak RSS [`11.0` vs `73.2 MiB`]).
-  - **`micro56`** (6 blocks): **`43.68 ns/op`** (`sort_bench 0.820`; `98.6%` of Node `43.06 ns/op`, `1.78×` stock NG `77.89`, `1.68×` Bellard `73.59`).
-  - **V8-v7** (4 blocks): **`2,034.8`** (`density 2,045.4`; `93.6%` of Node `2,174.9` at `2.16×` lower peak RSS [`179.6` vs `387.8 MiB`], `2.01×` stock NG `1,012.7` [`8/8`], `1.71×` Bellard `1,186.6` [`8/8`]).
+- Full 6-engine same-host cohort ([macos-x86_64.md](../../../benchmarks/turbo.10/macos-x86_64.md) · [macos-x86_64.json](../../../benchmarks/turbo.10/macos-x86_64.json), `MacBookPro14,1`, Core i5-7360U, serial under `caffeinate -ims` with Darwin `THREAD_AFFINITY_POLICY` core pinning tag 1, alternating forward/reverse blocks):
+  - **JetStream-17** (102 compat checks + 2 bench blocks): **`153.20 ms`** (`density 154.99 ms`; **`-4.05%`** vs `v0.17.0-turbo.8` `159.66 ms` [`11/17` wins]; `1.72×` stock NG `263.96 ms` [`17/17` sweep]; `1.55×` Bellard `237.92 ms` [`16/17`]; `81.0%` of Node `v26.4.0 --jitless` `124.11 ms` [`4/17` wins: `crypto 1.56×`, `bigint-noble-ed25519 1.31×`, `lazy-collections 1.27×`, `js-tokens 1.12×`] at `5.61×` lower median peak RSS [`13.04` vs `73.21 MiB`]; Hybrid GC RSS bounding cuts `typescript-octane` peak RSS **`-29.6%`** [`230.56 -> 162.22 MiB`]).
+  - **`micro56`** (6 blocks): **`43.58 ns/op`** (`sort_bench 0.820`; `99.0%` of Node `43.15 ns/op`, `1.79×` stock NG `78.02`, `1.69×` Bellard `73.57`).
+  - **V8-v7** (4 blocks): **`2,035.9`** (`density 2,068.2`; `92.6%` of Node `2,198.4` at `2.02×` lower peak RSS [`186.4` vs `375.7 MiB`], `2.00×` stock NG `1,017.2` [`8/8`], `1.70×` Bellard `1,200.6` [`8/8`]).
 
 ### `v0.17.0-turbo.8` Alignment (2026-12-04)
 

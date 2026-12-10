@@ -29,7 +29,8 @@ static JSPropertyICSite *js_ic_site(JSContext *ctx, JSFunctionBytecode *b, const
         }
         uint32_t branches = 0;
         bool has_global = false;
-        bool bind_globals = b->realm == ctx && !qjs_turbo_default_binding_cell_disabled();
+        bool bind_globals =
+            b->realm == ctx && !(ctx->rt->property_ic_gc_mode & JS_IC_DISABLE_BINDING_CELL);
         count = 0;
         for (pos = 0; pos < (uint32_t)b->byte_code_len; pos += n) {
             uint32_t op = b->byte_code_buf[pos];
@@ -484,9 +485,22 @@ int js_property_ic_put(JSContext *ctx, JSFunctionBytecode *b, const uint8_t *pc,
             set_value(ctx, &p->prop[way->slot].u.value, value);
             return true;
         }
+        if (way->kind == JS_IC_SETTER && !p->is_exotic) {
+            JSObject *sh_holder = way->holder ? way->holder : p;
+            JSObject *setter = sh_holder->prop[way->slot].u.getset.setter;
+            if (likely(setter != NULL)) {
+                JSValue ret =
+                    JS_CallFree(ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, setter)), obj, 1, &value);
+                JS_FreeValue(ctx, value);
+                if (unlikely(JS_IsException(ret)))
+                    return -1;
+                JS_FreeValue(ctx, ret);
+                return true;
+            }
+        }
         if ((way->kind == JS_IC_TRANSITION || way->kind == JS_IC_TRANSITION_RESIZE) &&
             p->extensible && !p->is_exotic && !p->is_prototype) {
-            if (way->kind == JS_IC_TRANSITION_RESIZE) {
+            if (way->kind == JS_IC_TRANSITION_RESIZE || unlikely(!p->prop)) {
                 JSProperty *props = qjs_inline_property_realloc(
                     ctx, p, (size_t)way->transition->prop_size * sizeof(p->prop[0]));
                 if (!props) {
@@ -523,6 +537,25 @@ int js_property_ic_put(JSContext *ctx, JSFunctionBytecode *b, const uint8_t *pc,
             set_value(ctx, &pr->u.value, value);
             return true;
         }
+        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && !p->is_exotic &&
+            pr->u.getset.setter != NULL) {
+            JSObject *setter = pr->u.getset.setter;
+            if (site && !site->megamorphic && p->shape->is_hashed && !__JS_AtomIsTaggedInt(atom) &&
+                ctx->rt->property_ic_epoch) {
+                fresh.shape = p->shape;
+                fresh.slot = (uint32_t)(pr - p->prop);
+                fresh.kind = JS_IC_SETTER;
+                fresh.holder = NULL;
+                fresh.epoch = ctx->rt->property_ic_epoch;
+                js_ic_install(ctx, b, site, &fresh);
+            }
+            JSValue ret = JS_CallFree(ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, setter)), obj, 1, &value);
+            JS_FreeValue(ctx, value);
+            if (unlikely(JS_IsException(ret)))
+                return -1;
+            JS_FreeValue(ctx, ret);
+            return true;
+        }
     } else if (site && !site->megamorphic && js_ic_can_transition(ctx, p, atom)) {
         old = js_dup_shape(p->shape);
         slot = old->prop_count;
@@ -544,6 +577,41 @@ int js_property_ic_put(JSContext *ctx, JSFunctionBytecode *b, const uint8_t *pc,
         }
         js_free_shape(ctx->rt, old);
         return true;
+    } else if (site && !site->megamorphic && !p->is_exotic && p->shape->is_hashed &&
+               !__JS_AtomIsTaggedInt(atom) && ctx->rt->property_ic_epoch) {
+        JSObject *cur = p->shape->proto;
+        for (int depth = 0; cur && depth < 4; depth++) {
+            if (unlikely(cur->is_exotic))
+                break;
+            JSProperty *hpr = NULL;
+            JSShapeProperty *hps = find_own_property(&hpr, cur, atom);
+            if (hps) {
+                if ((hps->flags & JS_PROP_TMASK) == JS_PROP_GETSET &&
+                    hpr->u.getset.setter != NULL) {
+                    JSObject *setter = hpr->u.getset.setter;
+                    for (JSObject *mark = p->shape->proto;; mark = mark->shape->proto) {
+                        mark->is_prototype = true;
+                        if (mark == cur)
+                            break;
+                    }
+                    fresh.shape = p->shape;
+                    fresh.slot = (uint32_t)(hpr - cur->prop);
+                    fresh.kind = JS_IC_SETTER;
+                    fresh.holder = cur;
+                    fresh.epoch = ctx->rt->property_ic_epoch;
+                    js_ic_install(ctx, b, site, &fresh);
+                    JSValue ret =
+                        JS_CallFree(ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, setter)), obj, 1, &value);
+                    JS_FreeValue(ctx, value);
+                    if (unlikely(JS_IsException(ret)))
+                        return -1;
+                    JS_FreeValue(ctx, ret);
+                    return true;
+                }
+                break;
+            }
+            cur = cur->shape ? cur->shape->proto : NULL;
+        }
     }
     return JS_SetPropertyInternal2(ctx, obj, atom, value, obj, JS_PROP_THROW_STRICT);
 }
@@ -566,7 +634,7 @@ int js_property_ic_define(JSContext *ctx, JSFunctionBytecode *b, const uint8_t *
     if (likely(way && (way->kind == JS_IC_TRANSITION || way->kind == JS_IC_TRANSITION_RESIZE) &&
                p->class_id == JS_CLASS_OBJECT && p->extensible && !p->is_exotic &&
                !p->is_prototype)) {
-        if (way->kind == JS_IC_TRANSITION_RESIZE) {
+        if (way->kind == JS_IC_TRANSITION_RESIZE || unlikely(!p->prop)) {
             JSProperty *props = qjs_inline_property_realloc(
                 ctx, p, (size_t)way->transition->prop_size * sizeof(p->prop[0]));
             if (unlikely(!props)) {

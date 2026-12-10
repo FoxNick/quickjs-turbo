@@ -15,12 +15,11 @@ elseif((NOT QJS_USE_PREGEN_ASM AND NOT CMAKE_GENERATOR STREQUAL "Ninja") OR CMAK
 elseif(
     BUILD_SHARED_LIBS
     OR QJS_BUILD_CLI_STATIC
-    OR QJS_ENABLE_ASAN
     OR QJS_ENABLE_MSAN
     OR QJS_ENABLE_TSAN
-    OR QJS_ENABLE_UBSAN)
+    OR ((QJS_ENABLE_ASAN OR QJS_ENABLE_UBSAN) AND NOT QJS_SANITIZE_NATIVE_VM))
     set(frame_unavailable
-        "macOS shared-library, fully static CLI and sanitizer native profiles are not qualified yet"
+        "macOS shared-library, fully static CLI and non-opted-in sanitizer native profiles are not qualified yet"
     )
 elseif(QJS_INTERP_FRAME_DIAGNOSTICS)
     set(frame_unavailable "macOS native diagnostic record profile is not implemented yet")
@@ -108,9 +107,9 @@ if(NOT frame_unavailable)
             )
         endif()
     elseif(NOT frame_unavailable)
-        find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+        find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
         if(NOT Python3_Interpreter_FOUND)
-            set(frame_unavailable "macOS native generation requires Python 3.9 or newer")
+            set(frame_unavailable "macOS native generation requires Python 3.10 or newer")
         endif()
         find_program(QJS_MACOS_OTOOL NAMES otool)
         find_program(QJS_MACOS_DWARFDUMP NAMES dwarfdump)

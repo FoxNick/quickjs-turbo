@@ -78,6 +78,89 @@ int main(int argc, char **argv)
             runs = atoi(argv[i + 1]);
     }
 
+    /* Regression: libFuzzer crash-f4f9ffcf7ae3ed998e42ba5114fb00c22ea0807f
+     * (invalid opcode 0xbe -> short_opcode_info index 274 >= OP_COUNT). */
+    static const uint8_t kCrashOpcodeOob[] = {
+        0x1d, 0xff, 0xff, 0xff, 0xff, 0x00, 0x0c, 0xfa, 0x00, 0x00, 0x00, 0x00, 0xf9, 0x00,
+        0x00, 0x00, 0xfe, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+        0x00, 0x0c, 0xfa, 0x00, 0x00, 0x00, 0x00, 0xf9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0x00, 0x00, 0x00,
+        0x28, 0x00, 0x00, 0x00, 0xbe, 0xbe, 0xbe, 0x00, 0x00, 0x00, 0x00};
+    LLVMFuzzerTestOneInput(kCrashOpcodeOob, sizeof(kCrashOpcodeOob));
+
+    /* Regression (#1): BC_TAG_SYMBOL must reject tagged-int, non-symbol const, and
+     * dynamic JS_ATOM_TYPE_STRING atoms, while cleanly round-tripping valid symbols. */
+    {
+        static const uint8_t kSymTaggedInt[] = {0x1d, 0xff, 0xff, 0xff, 0xff, 0x00, 0x17, 0x55};
+        static const uint8_t kSymConstStr[] = {0x1d, 0xff, 0xff, 0xff, 0xff, 0x00, 0x17, 0x02};
+        const uint8_t *bad_blobs[2] = {kSymTaggedInt, kSymConstStr};
+        size_t bad_lens[2] = {sizeof(kSymTaggedInt), sizeof(kSymConstStr)};
+
+        for (int i = 0; i < 2; ++i) {
+            Allocator alloc;
+            memset(&alloc, 0, sizeof(alloc));
+            JSRuntime *rt = JS_NewRuntime2(&functions, &alloc);
+            STAB_CHECK(rt != NULL);
+            JSContext *ctx = JS_NewContext(rt);
+            STAB_CHECK(ctx != NULL);
+            JSValue v = JS_ReadObject(ctx, bad_blobs[i], bad_lens[i], JS_READ_OBJ_BYTECODE);
+            STAB_CHECK(JS_IsException(v));
+            JSValue exc = JS_GetException(ctx);
+            JS_FreeValue(ctx, exc);
+            JS_FreeContext(ctx);
+            JS_RunGC(rt);
+            JS_FreeRuntime(rt);
+            STAB_CHECK(alloc.live == 0);
+            STAB_CHECK(alloc.bytes == 0);
+        }
+
+        static const char *kSymExprs[4] = {"Symbol.iterator", "Symbol('audit_local')",
+                                           "Symbol.for('audit_global')", "Symbol()"};
+        for (int i = 0; i < 4; ++i) {
+            Allocator alloc;
+            memset(&alloc, 0, sizeof(alloc));
+            JSRuntime *rt = JS_NewRuntime2(&functions, &alloc);
+            STAB_CHECK(rt != NULL);
+            JSContext *ctx = JS_NewContext(rt);
+            STAB_CHECK(ctx != NULL);
+            JSValue src = JS_Eval(ctx, kSymExprs[i], strlen(kSymExprs[i]), "sym.js", 0);
+            STAB_CHECK(JS_IsSymbol(src));
+            size_t bc_len = 0;
+            uint8_t *bc = JS_WriteObject(ctx, &bc_len, src, 0);
+            STAB_CHECK(bc != NULL && bc_len > 7u);
+            JSValue dst = JS_ReadObject(ctx, bc, bc_len, 0);
+            STAB_CHECK(!JS_IsException(dst) && JS_IsSymbol(dst));
+            JS_FreeValue(ctx, dst);
+
+            if (i == 1) {
+                /* Flip atom table entry 0 type from JS_ATOM_TYPE_SYMBOL (3) to
+                 * JS_ATOM_TYPE_STRING (1) and bypass checksum: must throw SyntaxError. */
+                uint8_t *mut = (uint8_t *)malloc(bc_len);
+                STAB_CHECK(mut != NULL);
+                memcpy(mut, bc, bc_len);
+                STAB_CHECK(mut[5] == 1u && mut[6] == 3u);
+                mut[1] = 0xffu;
+                mut[2] = 0xffu;
+                mut[3] = 0xffu;
+                mut[4] = 0xffu;
+                mut[6] = 1u;
+                JSValue bad = JS_ReadObject(ctx, mut, bc_len, 0);
+                STAB_CHECK(JS_IsException(bad));
+                JSValue exc = JS_GetException(ctx);
+                JS_FreeValue(ctx, exc);
+                free(mut);
+            }
+
+            js_free(ctx, bc);
+            JS_FreeValue(ctx, src);
+            JS_FreeContext(ctx);
+            JS_RunGC(rt);
+            JS_FreeRuntime(rt);
+            STAB_CHECK(alloc.live == 0);
+            STAB_CHECK(alloc.bytes == 0);
+        }
+    }
+
     /* Seed with a valid serialized bytecode blob, then mutate systematically. */
     uint8_t *seed_bc = NULL;
     size_t seed_len = 0;

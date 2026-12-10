@@ -13,7 +13,7 @@ if _TOOLS_DIR not in sys.path:
 from common.macho.c_adapt import (
     ALIAS_DECL_RE,
     ATTR_BLOCK_RE,
-    COMMON_HOT_INLINE_REWRITES as HOT_INLINE_REWRITES,
+    COMMON_HOT_INLINE_REWRITES,
     FAST_SLOW_OP_GUARD_RE,
     apply_inline_rewrites,
     expose_hidden_static_functions,
@@ -23,6 +23,8 @@ from common.macho.c_adapt import (
     rewrite_includes,
     sha,
 )
+
+HOT_INLINE_REWRITES = COMMON_HOT_INLINE_REWRITES
 
 ASM_SECTION_MAP = {
     ".text.qjs_linux_vm": "__TEXT,__qjs_vm,regular,pure_instructions",

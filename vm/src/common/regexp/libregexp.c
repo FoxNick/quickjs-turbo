@@ -388,8 +388,13 @@ static int re_string_list_op(REStringList *a, REStringList *b, int op)
 
 static int re_string_list_canonicalize(REParseState *s1, REStringList *s, bool is_unicode)
 {
+#ifdef QJS_FRAME_REGEXP_PRIVATE_UNICODE
+    if (qjs_frame_regexp_cr_canonicalize_fast(&s->cr, is_unicode))
+        return -1;
+#else
     if (cr_regexp_canonicalize(&s->cr, is_unicode))
         return -1;
+#endif
     if (s->n_strings != 0) {
         REStringList a_s, *a = &a_s;
         int i, j;
@@ -1577,7 +1582,11 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                     CharRange cr2_s, *cr2 = &cr2_s;
                     cr_init(cr2, s->opaque, lre_realloc);
                     if (cr_add_interval(cr2, c1, c2 + 1) ||
+#ifdef QJS_FRAME_REGEXP_PRIVATE_UNICODE
+                        qjs_frame_regexp_cr_canonicalize_fast(cr2, s->is_unicode) ||
+#else
                         cr_regexp_canonicalize(cr2, s->is_unicode) ||
+#endif
                         cr_op1(&cr->cr, cr2->points, cr2->len, CR_OP_UNION)) {
                         cr_free(cr2);
                         goto memory_error;
@@ -3404,6 +3413,132 @@ static no_inline const uint8_t *lre_greedy_tail_scan8(REExecContext *s, const ui
     *handled = 0;
     return cptr;
 }
+
+/* Build a 256-bit membership bitmap for 8-bit bytes from REOP_range or REOP_range32. */
+static inline void lre_build_byte_bitmap8(const uint8_t *atom_pc, uint64_t bm[4])
+{
+    unsigned n = get_u16(atom_pc + 1);
+    unsigned stride = atom_pc[0] == REOP_range ? 4 : 8;
+    const uint8_t *ranges = atom_pc + 3;
+    bm[0] = bm[1] = bm[2] = bm[3] = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t lo = stride == 4 ? get_u16(ranges + 4 * i) : get_u32(ranges + 8 * i);
+        if (lo > 255)
+            break;
+        uint32_t hi = stride == 4 ? get_u16(ranges + 4 * i + 2) : get_u32(ranges + 8 * i + 4);
+        if (hi > 255)
+            hi = 255;
+        /* Keep both inclusive endpoints in the mask, even within one word. */
+        for (unsigned k = lo >> 6; k <= (hi >> 6); k++) {
+            uint64_t left = k == (lo >> 6) ? (~0ULL << (lo & 63)) : ~0ULL;
+            uint64_t right = k == (hi >> 6) ? (~0ULL >> (63 - (hi & 63))) : ~0ULL;
+            bm[k] |= left & right;
+        }
+    }
+}
+
+/* W5A: Fast 8-bit greedy single-atom scanner for long runs (.*, .+, [\s\S]*, large classes).
+ * Kept out-of-line so lre_exec_backtrack8 stays compact with minimal register pressure.
+ * Returns NULL on interrupt/timeout; never mutates captures or VM stack. */
+static no_inline const uint8_t *lre_scan_atom_run8(REExecContext *s, const uint8_t *atom_pc,
+                                                   const uint8_t *cptr, const uint8_t *cbuf_end)
+{
+    uint8_t op = atom_pc[0];
+    if (cptr >= cbuf_end)
+        return cptr;
+    if (op == REOP_any) {
+        while (cptr < cbuf_end) {
+            size_t avail = (size_t)(cbuf_end - cptr);
+            if (avail > (size_t)s->interrupt_counter) {
+                cptr += s->interrupt_counter;
+                s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+                if (lre_check_timeout(s->opaque))
+                    return NULL;
+            } else {
+                s->interrupt_counter -= (int)avail;
+                cptr = cbuf_end;
+            }
+        }
+        return cptr;
+    }
+    if (op == REOP_dot) {
+        while (cptr < cbuf_end) {
+            const uint8_t *seg_end = cbuf_end;
+            const uint8_t *start_p = cptr;
+            if ((size_t)(seg_end - cptr) > (size_t)s->interrupt_counter)
+                seg_end = cptr + s->interrupt_counter;
+            while (cptr < seg_end && *cptr != '\n' && *cptr != '\r')
+                cptr++;
+            if (cptr < seg_end) {
+                s->interrupt_counter -= (int)(cptr - start_p);
+                return cptr;
+            }
+            s->interrupt_counter -= (int)(cptr - start_p);
+            if (s->interrupt_counter <= 0) {
+                s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+                if (lre_check_timeout(s->opaque))
+                    return NULL;
+            }
+        }
+        return cptr;
+    }
+    /* REOP_range or REOP_range32 */
+    unsigned n = get_u16(atom_pc + 1);
+    unsigned stride = op == REOP_range ? 4 : 8;
+    const uint8_t *ranges = atom_pc + 3;
+    if (n <= 2) {
+        uint32_t lo0 = stride == 4 ? get_u16(ranges) : get_u32(ranges);
+        uint32_t hi0 = stride == 4 ? get_u16(ranges + 2) : get_u32(ranges + 4);
+        uint32_t lo1 = n == 2 ? (stride == 4 ? get_u16(ranges + 4) : get_u32(ranges + 8)) : 256u;
+        uint32_t hi1 = n == 2 ? (stride == 4 ? get_u16(ranges + 6) : get_u32(ranges + 12)) : 0u;
+        while (cptr < cbuf_end) {
+            const uint8_t *seg_end = cbuf_end;
+            const uint8_t *start_p = cptr;
+            if ((size_t)(seg_end - cptr) > (size_t)s->interrupt_counter)
+                seg_end = cptr + s->interrupt_counter;
+            while (cptr < seg_end) {
+                uint32_t ch = *cptr;
+                if ((ch >= lo0 && ch <= hi0) || (ch >= lo1 && ch <= hi1))
+                    cptr++;
+                else {
+                    s->interrupt_counter -= (int)(cptr - start_p);
+                    return cptr;
+                }
+            }
+            s->interrupt_counter -= (int)(cptr - start_p);
+            if (s->interrupt_counter <= 0) {
+                s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+                if (lre_check_timeout(s->opaque))
+                    return NULL;
+            }
+        }
+        return cptr;
+    }
+    uint64_t bm[4];
+    lre_build_byte_bitmap8(atom_pc, bm);
+    while (cptr < cbuf_end) {
+        const uint8_t *seg_end = cbuf_end;
+        const uint8_t *start_p = cptr;
+        if ((size_t)(seg_end - cptr) > (size_t)s->interrupt_counter)
+            seg_end = cptr + s->interrupt_counter;
+        while (cptr < seg_end) {
+            uint8_t ch = *cptr;
+            if ((bm[ch >> 6] >> (ch & 63)) & 1ULL)
+                cptr++;
+            else {
+                s->interrupt_counter -= (int)(cptr - start_p);
+                return cptr;
+            }
+        }
+        s->interrupt_counter -= (int)(cptr - start_p);
+        if (s->interrupt_counter <= 0) {
+            s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+            if (lre_check_timeout(s->opaque))
+                return NULL;
+        }
+    }
+    return cptr;
+}
 #endif
 
 /* return 1 if match, 0 if not match or < 0 if error. */
@@ -3499,6 +3634,26 @@ static int lre_exec_registers(uint8_t **capture, const uint8_t *bc_buf, const ui
     /* A first-set miss never enters the backtracking VM or its capture undo
        log. Retain one VM call site for the compiler's normal single-use
        inlining, including expressions which decline the optimization. */
+#ifdef FRAME_RE_WIDTH8_ENABLED
+    int filter_byte = -1;
+    uint64_t filter_bm[4];
+    bool use_filter_scan8 = false;
+    bool filter_bm_ready = false;
+    unsigned filter_misses = 0;
+    if (s->cbuf_type == 0 && prefix != 0 && filter && !lookahead) {
+        size_t rem_len = (size_t)(s->cbuf_end - cptr);
+        if (rem_len >= 16) {
+            unsigned fn = get_u16(filter + 1);
+            unsigned fstride = filter[0] == REOP_range ? 4 : 8;
+            uint32_t flo = fstride == 4 ? get_u16(filter + 3) : get_u32(filter + 3);
+            uint32_t fhi = fstride == 4 ? get_u16(filter + 5) : get_u32(filter + 7);
+            if (fn == 1 && flo == fhi && flo <= 255) {
+                filter_byte = (int)flo;
+                use_filter_scan8 = true;
+            }
+        }
+    }
+#endif
     for (;;) {
         uint32_t c;
         bool possible = !filter;
@@ -3508,9 +3663,71 @@ static int lre_exec_registers(uint8_t **capture, const uint8_t *bc_buf, const ui
             if (ret != 1)
                 break;
         }
-        if (filter && cptr < s->cbuf_end) {
+#ifdef FRAME_RE_WIDTH8_ENABLED
+        if (use_filter_scan8) {
+            if (filter_byte >= 0) {
+                while (cptr < s->cbuf_end) {
+                    const uint8_t *seg_end = s->cbuf_end;
+                    if ((size_t)(seg_end - cptr) > (size_t)s->interrupt_counter)
+                        seg_end = cptr + s->interrupt_counter;
+                    const uint8_t *hit =
+                        (const uint8_t *)memchr(cptr, filter_byte, (size_t)(seg_end - cptr));
+                    if (hit) {
+                        s->interrupt_counter -= (int)(hit - cptr);
+                        cptr = hit;
+                        possible = true;
+                        break;
+                    }
+                    s->interrupt_counter -= (int)(seg_end - cptr);
+                    cptr = seg_end;
+                    if (s->interrupt_counter <= 0) {
+                        s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+                        if (lre_check_timeout(s->opaque)) {
+                            ret = LRE_RET_TIMEOUT;
+                            goto exit_exec;
+                        }
+                    }
+                }
+            } else {
+                while (cptr < s->cbuf_end) {
+                    const uint8_t *seg_end = s->cbuf_end;
+                    const uint8_t *start_p = cptr;
+                    if ((size_t)(seg_end - cptr) > (size_t)s->interrupt_counter)
+                        seg_end = cptr + s->interrupt_counter;
+                    while (cptr < seg_end) {
+                        uint8_t ch = *cptr;
+                        if ((filter_bm[ch >> 6] >> (ch & 63)) & 1ULL) {
+                            s->interrupt_counter -= (int)(cptr - start_p);
+                            possible = true;
+                            goto filter8_ready;
+                        }
+                        cptr++;
+                    }
+                    s->interrupt_counter -= (int)(cptr - start_p);
+                    if (s->interrupt_counter <= 0) {
+                        s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+                        if (lre_check_timeout(s->opaque)) {
+                            ret = LRE_RET_TIMEOUT;
+                            goto exit_exec;
+                        }
+                    }
+                }
+            }
+        filter8_ready:;
+        } else
+#endif
+            if (filter && cptr < s->cbuf_end) {
             PEEK_CHAR(c, cptr, s->cbuf_end, s->cbuf_type);
             possible = re_start_filter_contains(filter, c);
+#ifdef FRAME_RE_WIDTH8_ENABLED
+            if (!possible && s->cbuf_type == 0 && prefix != 0 && !lookahead && !filter_bm_ready) {
+                if (++filter_misses >= 16 && (size_t)(s->cbuf_end - cptr) >= 64) {
+                    lre_build_byte_bitmap8(filter, filter_bm);
+                    filter_bm_ready = true;
+                    use_filter_scan8 = true;
+                }
+            }
+#endif
         }
 #ifdef FRAME_RE_WIDTH8_ENABLED
         ret = possible ? (s->cbuf_type == 0 ? lre_exec_backtrack8(s, capture, entry, cptr)
@@ -3537,6 +3754,9 @@ static int lre_exec_registers(uint8_t **capture, const uint8_t *bc_buf, const ui
         }
     }
 
+#ifdef FRAME_RE_WIDTH8_ENABLED
+exit_exec:
+#endif
     if (s->stack_buf != s->static_stack_buf)
         lre_realloc(s->opaque, s->stack_buf, 0);
     return ret;

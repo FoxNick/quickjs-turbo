@@ -27,14 +27,13 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
 elseif(
     BUILD_SHARED_LIBS
     OR QJS_BUILD_CLI_STATIC
-    OR QJS_ENABLE_ASAN
     OR QJS_ENABLE_MSAN
     OR QJS_ENABLE_TSAN
-    OR QJS_ENABLE_UBSAN
+    OR ((QJS_ENABLE_ASAN OR QJS_ENABLE_UBSAN) AND NOT QJS_SANITIZE_NATIVE_VM)
     OR QJS_INTERP_FRAME_DIAGNOSTICS
     OR NOT QJS_BACKPORT_CONTEXT_OOM)
     set(frame_unavailable
-        "LINUX_AARCH64 currently requires static qjs, source overlays, no sanitizers or old VM diagnostics"
+        "LINUX_AARCH64 currently requires static qjs, source overlays, no unqualified sanitizers or old VM diagnostics"
     )
 elseif(_qjs_arm64_all_flags MATCHES "-mabi=|-fpack-struct|-fshort-enums|-fsanitize")
     set(frame_unavailable "LINUX_AARCH64 does not admit ABI-altering or sanitizer/fuzz flags")
@@ -65,11 +64,19 @@ if(NOT frame_unavailable)
     include(CheckCSourceCompiles)
     unset(QJS_AARCH64_VM_TARGET CACHE)
     check_c_source_compiles(
-        "#if !defined(__aarch64__) || !defined(__linux__) || !defined(__LP64__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n#error Linux AArch64 LE LP64 required\n#endif\n#if defined(__ARM_FEATURE_BTI_DEFAULT) || defined(__ARM_FEATURE_PAC_DEFAULT)\n#error BTI/PAC not qualified\n#endif\nint main(void){return 0;}"
+        "#if !defined(__aarch64__) || !defined(__linux__) || !defined(__LP64__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n#error Linux AArch64 LE LP64 required\n#endif\nint main(void){return 0;}"
         QJS_AARCH64_VM_TARGET)
     if(NOT QJS_AARCH64_VM_TARGET)
-        set(frame_unavailable
-            "LINUX_AARCH64 requires an actual AArch64 LE LP64 compiler without BTI/PAC")
+        set(frame_unavailable "LINUX_AARCH64 requires an actual AArch64 LE LP64 compiler")
+    elseif(DEFINED QJS_AARCH64_NUMBER_DATAFLOW AND NOT QJS_AARCH64_NUMBER_DATAFLOW)
+        unset(QJS_AARCH64_NO_BTI CACHE)
+        check_c_source_compiles(
+            "#if defined(__ARM_FEATURE_BTI_DEFAULT) && __ARM_FEATURE_BTI_DEFAULT\n#error BTI requires QJS_AARCH64_NUMBER_DATAFLOW=ON\n#endif\nint main(void){return 0;}"
+            QJS_AARCH64_NO_BTI)
+        if(NOT QJS_AARCH64_NO_BTI)
+            set(frame_unavailable
+                "LINUX_AARCH64 with BTI enabled requires QJS_AARCH64_NUMBER_DATAFLOW=ON")
+        endif()
     endif()
     if(NOT QJS_USE_PREGEN_ASM)
         find_package(Python3 3.10 QUIET COMPONENTS Interpreter)

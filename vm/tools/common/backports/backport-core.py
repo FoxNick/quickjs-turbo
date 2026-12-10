@@ -90,6 +90,51 @@ if hashlib.sha256(data).hexdigest() != SOURCE_SHA256:
     raise ValueError("upstream changed: review or remove the context-OOM backport")
 text = data.decode("utf-8")
 patched = text
+# Ensure ISO C11 <stddef.h> defines standard offsetof() before cutils.h falls back
+# to ((size_t)&((type *)0)->field), which triggers UBSan null/object-size traps on
+# musl/WASI-libc where <stdlib.h> does not transitively include <stddef.h>.
+_stddef_old = " * THE SOFTWARE.\n */\n#include <stdlib.h>"
+_stddef_new = " * THE SOFTWARE. */\n#include <stddef.h>\n#include <stdlib.h>"
+if patched.count(_stddef_old) != 1:
+    raise ValueError("upstream changed: stddef.h header anchor missing")
+patched = patched.replace(_stddef_old, _stddef_new, 1)
+# Upstream quickjs.c only checks defined(__SANITIZE_ADDRESS__) and misses
+# Clang's __has_feature(address_sanitizer), leaving JSArena pooling enabled
+# under default Clang ASan. Detect both compilers while allowing explicit
+# QJS_ASAN_POISON_ARENA=1 to opt into manually poisoned JSArena slabs.
+_asan_arena_old = """#if defined(__SANITIZE_ADDRESS__) || defined(FORCE_GC_AT_MALLOC)
+/* Route every allocation through the backing malloc so each block is seen
+   individually: ASan can then poison a freed block, and a GC-stress build
+   (FORCE_GC_AT_MALLOC) exposes prematurely-freed objects instead of the pool
+   silently recycling them. */
+#define JS_ARENA_LARGE_BLOCKS_ONLY 1
+#else
+#define JS_ARENA_LARGE_BLOCKS_ONLY 0
+#endif
+
+/* 8-byte header preceding every user allocation. It carries the allocator
+   bookkeeping (block_idx/free_next + block_size_idx) and, the
+   GC/refcount fields (gc_obj_type/mark/ref_count) that would otherwise sit in
+   the object body. The 8-byte size keeps user_data JS_ARENA_ALIGN-aligned. */"""
+_asan_arena_new = """#if defined(__SANITIZE_ADDRESS__)
+#define QJS_COMPILER_HAS_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define QJS_COMPILER_HAS_ASAN 1
+#endif
+#endif
+#if (defined(QJS_COMPILER_HAS_ASAN) && !defined(QJS_ASAN_POISON_ARENA)) || defined(FORCE_GC_AT_MALLOC)
+#define JS_ARENA_LARGE_BLOCKS_ONLY 1
+#else
+#define JS_ARENA_LARGE_BLOCKS_ONLY 0
+#endif
+/* 8-byte allocator/GC header keeping user_data JS_ARENA_ALIGN-aligned. */
+/* Preserves logical line count of upstream JSArena configuration block. */"""
+if _asan_arena_old.count("\n") != _asan_arena_new.count("\n"):
+    raise ValueError("ASan arena detection overlay changed line count")
+if patched.count(_asan_arena_old) != 1:
+    raise ValueError("upstream changed: JS_ARENA_LARGE_BLOCKS_ONLY anchor missing")
+patched = patched.replace(_asan_arena_old, _asan_arena_new, 1)
 fixes = []
 if not args.native_regexp_test_module:
     from regexp_test import portable_core
@@ -737,7 +782,7 @@ split_head_old = (
     "{\n"
 )
 split_head_new = (
-    "static int qjs_string_split_single_byte_fast(JSContext *ctx, JSString *sp, uint8_t sep, uint32_t lim, JSValue A);\n"
+    "static int qjs_string_split_single_byte_fast(JSContext *ctx, JSString *sp, uint8_t sep, uint32_t lim, JSValue A); static int qjs_string_split_empty_fast(JSContext *ctx, JSString *sp, uint32_t lim, JSValue A);\n"
     "static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,\n"
     "                               int argc, JSValueConst *argv) {\n"
 )
@@ -748,7 +793,7 @@ patched = patched.replace(split_head_old, split_head_new, 1)
 
 split_loop_old = "    q = p;\n    for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {"
 split_loop_new = (
-    "    if (r == 1 && !sp->is_wide_char && !rp->is_wide_char) { if (qjs_string_split_single_byte_fast(ctx, sp, str8(rp)[0], lim, A) < 0) goto exception; goto done; } q = p;\n"
+    "    if (r == 1 && !sp->is_wide_char && !rp->is_wide_char) { if (qjs_string_split_single_byte_fast(ctx, sp, str8(rp)[0], lim, A) < 0) goto exception; goto done; } if (r == 0 && !sp->is_wide_char) { if (qjs_string_split_empty_fast(ctx, sp, lim, A) < 0) goto exception; goto done; } q = p;\n"
     "    for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {"
 )
 assert split_loop_old.count("\n") == split_loop_new.count("\n")
@@ -1509,6 +1554,42 @@ if patched.count(arr_slice_old) != 1:
     raise ValueError("js_array_slice anchor changed")
 patched = patched.replace(arr_slice_old, arr_slice_new, 1)
 
+# Dense fast-array HOF fast path in js_array_every (every/some/forEach/map/filter).
+arr_every_old = (
+    "static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,\n"
+    "                              int argc, JSValueConst *argv, int special)\n"
+    "{\n"
+    "    JSValue obj, val, index_val, res, ret;"
+)
+arr_every_new = (
+    "static JSValue qjs_array_every_fast(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int special);\n"
+    "static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,\n"
+    "                              int argc, JSValueConst *argv, int special) {\n"
+    "    JSValue obj, val, index_val, res, ret; { JSValue _fh = qjs_array_every_fast(ctx, this_val, argc, argv, special); if (!JS_IsUninitialized(_fh)) return _fh; }"
+)
+assert arr_every_old.count("\n") == arr_every_new.count("\n")
+if patched.count(arr_every_old) != 1:
+    raise ValueError("js_array_every anchor changed")
+patched = patched.replace(arr_every_old, arr_every_new, 1)
+
+# Cut B: O(1) Object.prototype.hasOwnProperty fast path for ordinary objects + string keys.
+has_own_old = (
+    "static JSValue js_object_hasOwnProperty(JSContext *ctx, JSValueConst this_val,\n"
+    "                                        int argc, JSValueConst *argv)\n"
+    "{\n"
+    "    JSValue obj;"
+)
+has_own_new = (
+    "static JSValue qjs_object_has_own_fast(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);\n"
+    "static JSValue js_object_hasOwnProperty(JSContext *ctx, JSValueConst this_val,\n"
+    "                                        int argc, JSValueConst *argv) {\n"
+    "    JSValue obj; { JSValue _ho = qjs_object_has_own_fast(ctx, this_val, argc, argv); if (!JS_IsUninitialized(_ho)) return _ho; }"
+)
+assert has_own_old.count("\n") == has_own_new.count("\n")
+if patched.count(has_own_old) != 1:
+    raise ValueError("js_object_hasOwnProperty anchor changed")
+patched = patched.replace(has_own_old, has_own_new, 1)
+
 # Wave F8.4: Direct dense-array builder in js_object_fromEntries.
 from_entries_old = (
     "static JSValue js_object_fromEntries(JSContext *ctx, JSValueConst this_val,\n"
@@ -1574,6 +1655,160 @@ assert hu_modfree_old.count("\n") == hu_modfree_new.count("\n")
 if patched.count(hu_modfree_old) != 1:
     raise ValueError("js_free_module_def anchor changed")
 patched = patched.replace(hu_modfree_old, hu_modfree_new, 1)
+
+mod_rc_free_old = "    list_del(&m->link);\n    js_free(ctx, m);"
+mod_rc_free_new = (
+    "    list_del(&m->link); m->link.prev = NULL; m->link.next = NULL;\n"
+    "    if (--JS_REF_COUNT(m) <= 0) js_free_rt(ctx->rt, m);"
+)
+assert mod_rc_free_old.count("\n") == mod_rc_free_new.count("\n")
+if patched.count(mod_rc_free_old) != 1:
+    raise ValueError("js_free_module_def list_del anchor changed")
+patched = patched.replace(mod_rc_free_old, mod_rc_free_new, 1)
+
+mod_rc_tag_old = "    case JS_TAG_MODULE:\n        abort(); /* never freed here */\n        break;"
+mod_rc_tag_new = (
+    "    case JS_TAG_MODULE:\n"
+    "        { JSModuleDef *m_ = JS_VALUE_GET_PTR(v); if (m_->link.prev == NULL) js_free_rt(rt, m_); else JS_REF_COUNT(m_) = 1; }\n"
+    "        break;"
+)
+assert mod_rc_tag_old.count("\n") == mod_rc_tag_new.count("\n")
+if patched.count(mod_rc_tag_old) != 1:
+    raise ValueError("js_free_value_rt JS_TAG_MODULE anchor changed")
+patched = patched.replace(mod_rc_tag_old, mod_rc_tag_new, 1)
+
+if not args.portable_regexp:
+    read_mod_replacements = [
+        (
+            "            if (__JS_AtomIsConst(atom)) {\n"
+            "                obj = JS_AtomToValue(s->ctx, atom);\n"
+            "            } else {\n"
+            "                JSAtomStruct *p = s->ctx->rt->atom_array[atom];\n"
+            "                obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);\n"
+            "            }",
+            '            if (unlikely(__JS_AtomIsTaggedInt(atom))) { return JS_ThrowSyntaxError(ctx, "invalid symbol atom"); } if (__JS_AtomIsConst(atom)) {\n'
+            '                if (unlikely(atom < JS_ATOM_Symbol_toPrimitive || atom >= JS_ATOM_END)) { return JS_ThrowSyntaxError(ctx, "invalid const symbol atom"); } obj = JS_AtomToValue(s->ctx, atom);\n'
+            "            } else {\n"
+            '                JSAtomStruct *p = s->ctx->rt->atom_array[atom]; if (unlikely(!p || (p->atom_type != JS_ATOM_TYPE_SYMBOL && p->atom_type != JS_ATOM_TYPE_GLOBAL_SYMBOL))) { JS_FreeAtom(s->ctx, atom); return JS_ThrowSyntaxError(ctx, "invalid symbol atom"); }\n'
+            "                obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type); JS_FreeAtom(s->ctx, atom);\n"
+            "            }",
+            "JS_ReadObjectRec BC_TAG_SYMBOL atom type validation",
+        ),
+        (
+            "    b->byte_code_buf = bc_buf;\n\n"
+            "    pos = 0;\n"
+            "    while (pos < bc_len) {\n"
+            "        op = bc_buf[pos];\n"
+            "        len = short_opcode_info(op).size;",
+            "    b->byte_code_buf = bc_buf;\n\n"
+            "    pos = 0;\n"
+            "    while ((uint32_t)pos < bc_len) {\n"
+            '        op = bc_buf[pos]; if (unlikely(op == 0 || op >= OP_COUNT)) { b->byte_code_len = pos; JS_ThrowSyntaxError(s->ctx, "invalid bytecode opcode (%d)", op); return -1; }\n'
+            '        len = short_opcode_info(op).size; if (unlikely(len <= 0 || (uint32_t)len > bc_len - (uint32_t)pos)) { b->byte_code_len = pos; JS_ThrowSyntaxError(s->ctx, "truncated bytecode instruction (op=%d)", op); return -1; }',
+            "JS_ReadFunctionBytecode opcode bounds",
+        ),
+        (
+            "static JSValue JS_ReadModule(BCReaderState *s)\n"
+            "{\n"
+            "    JSContext *ctx = s->ctx;\n"
+            "    JSValue obj;\n"
+            "    JSModuleDef *m = NULL;",
+            "static JSValue JS_ReadModule(BCReaderState *s)\n"
+            "{\n"
+            "    JSContext *ctx = s->ctx;\n"
+            "    int count;\n"
+            "    JSModuleDef *m = NULL;",
+            "JS_ReadModule header",
+        ),
+        (
+            "    obj = js_dup(JS_MKPTR(JS_TAG_MODULE, m));\n"
+            "    if (bc_get_leb128_int(s, &m->req_module_entries_count))\n"
+            "        goto fail;\n"
+            "    obj = JS_NewModuleValue(ctx, m);\n"
+            "    if (m->req_module_entries_count != 0) {\n"
+            "        m->req_module_entries_size = m->req_module_entries_count;\n"
+            "        m->req_module_entries = js_mallocz(ctx, sizeof(m->req_module_entries[0]) * m->req_module_entries_size);\n"
+            "        if (!m->req_module_entries)\n"
+            "            goto fail;",
+            "    if (bc_get_leb128_int(s, &count))\n"
+            "        goto fail;\n"
+            "    if (count < 0 || (size_t)count > (size_t)INT32_MAX / sizeof(m->req_module_entries[0]))\n"
+            "        goto fail;\n"
+            "    if (count != 0) {\n"
+            "        m->req_module_entries = js_mallocz(ctx, sizeof(m->req_module_entries[0]) * (size_t)count);\n"
+            "        if (!m->req_module_entries)\n"
+            "            goto fail;\n"
+            "        m->req_module_entries_size = count; m->req_module_entries_count = count;",
+            "JS_ReadModule req_module_entries",
+        ),
+        (
+            "    if (bc_get_leb128_int(s, &m->export_entries_count))\n"
+            "        goto fail;\n"
+            "    if (m->export_entries_count != 0) {\n"
+            "        m->export_entries_size = m->export_entries_count;\n"
+            "        m->export_entries = js_mallocz(ctx, sizeof(m->export_entries[0]) * m->export_entries_size);\n"
+            "        if (!m->export_entries)\n"
+            "            goto fail;",
+            "    if (bc_get_leb128_int(s, &count))\n"
+            "        goto fail;\n"
+            "    if (count != 0) {\n"
+            "        if (count < 0 || (size_t)count > (size_t)INT32_MAX / sizeof(m->export_entries[0])) goto fail;\n"
+            "        m->export_entries = js_mallocz(ctx, sizeof(m->export_entries[0]) * (size_t)count);\n"
+            "        if (!m->export_entries) goto fail;\n"
+            "        m->export_entries_size = count; m->export_entries_count = count;",
+            "JS_ReadModule export_entries",
+        ),
+        (
+            "    if (bc_get_leb128_int(s, &m->star_export_entries_count))\n"
+            "        goto fail;\n"
+            "    if (m->star_export_entries_count != 0) {\n"
+            "        m->star_export_entries_size = m->star_export_entries_count;\n"
+            "        m->star_export_entries = js_mallocz(ctx, sizeof(m->star_export_entries[0]) * m->star_export_entries_size);\n"
+            "        if (!m->star_export_entries)\n"
+            "            goto fail;",
+            "    if (bc_get_leb128_int(s, &count))\n"
+            "        goto fail;\n"
+            "    if (count != 0) {\n"
+            "        if (count < 0 || (size_t)count > (size_t)INT32_MAX / sizeof(m->star_export_entries[0])) goto fail;\n"
+            "        m->star_export_entries = js_mallocz(ctx, sizeof(m->star_export_entries[0]) * (size_t)count);\n"
+            "        if (!m->star_export_entries) goto fail;\n"
+            "        m->star_export_entries_size = count; m->star_export_entries_count = count;",
+            "JS_ReadModule star_export_entries",
+        ),
+        (
+            "    if (bc_get_leb128_int(s, &m->import_entries_count))\n"
+            "        goto fail;\n"
+            "    if (m->import_entries_count != 0) {\n"
+            "        m->import_entries_size = m->import_entries_count;\n"
+            "        m->import_entries = js_mallocz(ctx, sizeof(m->import_entries[0]) * m->import_entries_size);\n"
+            "        if (!m->import_entries)\n"
+            "            goto fail;",
+            "    if (bc_get_leb128_int(s, &count))\n"
+            "        goto fail;\n"
+            "    if (count != 0) {\n"
+            "        if (count < 0 || (size_t)count > (size_t)INT32_MAX / sizeof(m->import_entries[0])) goto fail;\n"
+            "        m->import_entries = js_mallocz(ctx, sizeof(m->import_entries[0]) * (size_t)count);\n"
+            "        if (!m->import_entries) goto fail;\n"
+            "        m->import_entries_size = count; m->import_entries_count = count;",
+            "JS_ReadModule import_entries",
+        ),
+        (
+            "    m->func_obj = JS_ReadObjectRec(s);\n"
+            "    if (JS_IsException(m->func_obj))\n"
+            "        goto fail;\n"
+            "    return obj;",
+            "    m->func_obj = JS_ReadObjectRec(s);\n"
+            "    if (JS_IsException(m->func_obj))\n"
+            "        goto fail;\n"
+            "    return JS_NewModuleValue(ctx, m);",
+            "JS_ReadModule return",
+        ),
+    ]
+    for old_s, new_s, label in read_mod_replacements:
+        assert old_s.count("\n") == new_s.count("\n"), label
+        if patched.count(old_s) != 1:
+            raise ValueError(f"{label} anchor changed")
+        patched = patched.replace(old_s, new_s, 1)
 
 hu_modrej_old = (
     "    module->eval_has_exception = true;\n"
@@ -2313,6 +2548,12 @@ oom_guards = (
         "        { JS_FreeValue(s->ctx, val); return -1; }",
         "cpool_add OOM val leak fix",
     ),
+    (
+        "    s->token.u.num.val = js_float64(strtod((const char *)p_start, NULL));",
+        "    { JSATODTempMem _json_atod_mem; s->token.u.num.val = js_float64("
+        "js_atod((const char *)p_start, NULL, 10, 0, &_json_atod_mem)); }",
+        "json_parse_number locale-independent js_atod fix",
+    ),
 )
 for oom_old, oom_new, oom_desc in oom_guards:
     assert oom_old.count("\n") == oom_new.count("\n")
@@ -2325,6 +2566,242 @@ fixes.append(
         source="tools/common/backports/backport-core.py",
     )
 )
+
+# Single-slot per-thread cache for pure Gregorian calendar decomposition in get_date_fields.
+# Local timezone offset tz = -getTimezoneOffset(d) is ALWAYS computed fresh before cache lookup,
+# so mid-process TZ / tzset() switches take effect immediately on the very next call.
+date_cache_old = "    /* result is >= 0, we can use % */\n    h = math_mod(d, 86400000);"
+date_cache_new = (
+    "    /* result is >= 0, we can use % */ QjsDateFieldsCache *qjs_dc = qjs_date_fields_cache_tls_ptr(); if (likely(qjs_dc->valid && qjs_dc->d == d)) { memcpy(fields, qjs_dc->fields, 8 * sizeof(double)); fields[8] = tz; return true; }\n"
+    "    h = math_mod(d, 86400000);"
+)
+date_store_old = "    fields[8] = tz;\n    return true;"
+date_store_new = (
+    "    fields[8] = tz;\n"
+    "    qjs_dc->d = d; memcpy(qjs_dc->fields, fields, 8 * sizeof(double)); qjs_dc->valid = 1; return true;"
+)
+if patched.count(date_cache_old) != 1 or patched.count(date_store_old) != 1:
+    raise ValueError("get_date_fields cache anchor changed")
+patched = patched.replace(date_cache_old, date_cache_new, 1).replace(
+    date_store_old, date_store_new, 1
+)
+fixes.append(
+    dict(
+        mechanism="Single-slot get_date_fields pure calendar decomposition cache (fresh TZ offset)",
+        source="tools/common/backports/backport-core.py",
+    )
+)
+
+# Win32 tick-guarded getTimezoneOffset cache: avoids ~300 ns GetTimeZoneInformation() on every
+# Date getter call within the same ~15.6 ms timer tick while staying 100% KERNEL32.dll-only and
+# observing dynamic OS timezone/DST updates across ticks. Exact line-count preserved.
+win_tz_old = (
+    "    DWORD r;\n"
+    "    TIME_ZONE_INFORMATION t;\n"
+    "    r = GetTimeZoneInformation(&t);\n"
+    "    if (r == TIME_ZONE_ID_INVALID)\n"
+    "        return 0;\n"
+    "    if (r == TIME_ZONE_ID_DAYLIGHT)\n"
+    "         return (int)(t.Bias + t.DaylightBias);\n"
+    "    return (int)t.Bias;"
+)
+win_tz_new = (
+    "    DWORD r; TIME_ZONE_INFORMATION t; uint64_t qjs_nt = GetTickCount64();\n"
+    "#ifdef _MSC_VER\n"
+    "    static __declspec(thread) uint64_t qjs_wtz_t; static __declspec(thread) int qjs_wtz_b; static __declspec(thread) uint8_t qjs_wtz_ok;\n"
+    "#else\n"
+    "    static _Thread_local uint64_t qjs_wtz_t; static _Thread_local int qjs_wtz_b; static _Thread_local uint8_t qjs_wtz_ok;\n"
+    "#endif\n"
+    "    if (likely(qjs_wtz_ok && qjs_nt == qjs_wtz_t)) return qjs_wtz_b;\n"
+    "    r = GetTimeZoneInformation(&t); qjs_wtz_b = (r == TIME_ZONE_ID_INVALID) ? 0 : (r == TIME_ZONE_ID_DAYLIGHT ? (int)(t.Bias + t.DaylightBias) : (int)t.Bias); qjs_wtz_t = qjs_nt; qjs_wtz_ok = 1; return qjs_wtz_b;"
+)
+if patched.count(win_tz_old) != 1:
+    raise ValueError("Win32 getTimezoneOffset anchor changed")
+patched = patched.replace(win_tz_old, win_tz_new, 1)
+fixes.append(
+    dict(
+        mechanism="Win32 GetTickCount64-guarded getTimezoneOffset bias cache (KERNEL32.dll only)",
+        source="tools/common/backports/backport-core.py",
+    )
+)
+
+# W4B: Route js_compile_regexp through TLS compiled-bytecode cache.
+re_compile_decl_old = (
+    "static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,\n"
+    "                                 JSValueConst flags)\n{"
+)
+re_compile_decl_new = (
+    "static uint8_t *qjs_lre_compile_cached(int *, char *, int, const char *, size_t, int, JSContext *); static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,\n"
+    "                                 JSValueConst flags)\n{"
+)
+re_compile_old = (
+    "    re_bytecode_buf = lre_compile(&re_bytecode_len, error_msg,\n"
+    "                                  sizeof(error_msg), str, len, re_flags, ctx);"
+)
+re_compile_new = (
+    "    re_bytecode_buf = qjs_lre_compile_cached(&re_bytecode_len, error_msg,\n"
+    "                                  sizeof(error_msg), str, len, re_flags, ctx);"
+)
+if patched.count(re_compile_decl_old) != 1 or patched.count(re_compile_old) != 1:
+    raise ValueError("js_compile_regexp cache anchor changed")
+patched = patched.replace(re_compile_decl_old, re_compile_decl_new, 1).replace(
+    re_compile_old, re_compile_new, 1
+)
+fixes.append(
+    dict(
+        mechanism="TLS compiled-RegExp bytecode cache in js_compile_regexp",
+        source="src/common/internal/framework-fastpaths.inc",
+    )
+)
+
+# W5B: Fast multi-arg 8-bit String.fromCharCode avoiding StringBuffer/realloc.
+from_cc_old = (
+    "static JSValue js_string_fromCharCode(JSContext *ctx, JSValueConst this_val,\n"
+    "                                      int argc, JSValueConst *argv)\n"
+    "{\n"
+    "    int i;\n"
+    "    StringBuffer b_s, *b = &b_s;"
+)
+from_cc_new = (
+    "static JSValue qjs_string_from_char_code_fast(JSContext *ctx, int argc, JSValueConst *argv); static JSValue js_string_fromCharCode(JSContext *ctx, JSValueConst this_val,\n"
+    "                                      int argc, JSValueConst *argv)\n"
+    "{\n"
+    "    int i; { JSValue fast_fc = qjs_string_from_char_code_fast(ctx, argc, argv); if (!JS_IsUninitialized(fast_fc)) return fast_fc; }\n"
+    "    StringBuffer b_s, *b = &b_s;"
+)
+if patched.count(from_cc_old) != 1:
+    raise ValueError("js_string_fromCharCode fast-path anchor changed")
+patched = patched.replace(from_cc_old, from_cc_new, 1)
+fixes.append(
+    dict(
+        mechanism="Multi-arg 8-bit String.fromCharCode fast path",
+        source="src/common/internal/framework-fastpaths.inc",
+    )
+)
+
+# W6A-3: Fast {value, done} / {done, value} unpack in JS_IteratorNext.
+iter_unpack_old = (
+    "    } else {\n"
+    "        done_val = JS_GetProperty(ctx, obj, JS_ATOM_done);\n"
+    "        if (JS_IsException(done_val))\n"
+    "            goto fail;\n"
+    "        *pdone = JS_ToBoolFree(ctx, done_val);\n"
+    "        value = JS_UNDEFINED;\n"
+    "        if (!*pdone) {\n"
+    "            value = JS_GetProperty(ctx, obj, JS_ATOM_value);\n"
+    "        }\n"
+    "        JS_FreeValue(ctx, obj);\n"
+    "        return value;\n"
+    "    }"
+)
+iter_unpack_new = (
+    "    } else { if (likely(qjs_iterator_unpack_fast(obj, &value, pdone))) { JS_FreeValue(ctx, obj); return value; }\n"
+    "        done_val = JS_GetProperty(ctx, obj, JS_ATOM_done);\n"
+    "        if (JS_IsException(done_val))\n"
+    "            goto fail;\n"
+    "        *pdone = JS_ToBoolFree(ctx, done_val);\n"
+    "        value = JS_UNDEFINED;\n"
+    "        if (!*pdone) {\n"
+    "            value = JS_GetProperty(ctx, obj, JS_ATOM_value);\n"
+    "        }\n"
+    "        JS_FreeValue(ctx, obj);\n"
+    "        return value;\n"
+    "    }"
+)
+iter_decl_old = (
+    "static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,\n"
+    "                               JSValueConst method,"
+)
+iter_decl_new = (
+    "static bool qjs_iterator_unpack_fast(JSValueConst obj, JSValue *out_val, int *pdone); static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,\n"
+    "                               JSValueConst method,"
+)
+if patched.count(iter_unpack_old) != 1 or patched.count(iter_decl_old) != 1:
+    raise ValueError("JS_IteratorNext fast-path anchor changed")
+patched = patched.replace(iter_decl_old, iter_decl_new, 1).replace(
+    iter_unpack_old, iter_unpack_new, 1
+)
+fixes.append(
+    dict(
+        mechanism="Fast {value,done} unpack in JS_IteratorNext",
+        source="src/common/internal/framework-fastpaths.inc",
+    )
+)
+
+# Tier 1 Cuts F & G: normalize() ASCII fastpath, direct C RegExp test/replace/match/split,
+# dense fast-array reduce/reduceRight, and Proxy.has invariant fast-skip.
+norm_old = (
+    "static JSValue js_string_normalize(JSContext *ctx, JSValueConst this_val,\n"
+    "                                   int argc, JSValueConst *argv)\n"
+    "{\n"
+)
+norm_new = (
+    "static JSValue qjs_string_normalize_ascii_fast(JSContext *ctx, JSValueConst val, int argc, JSValueConst *argv);\n"
+    "static JSValue js_string_normalize(JSContext *ctx, JSValueConst this_val,\n"
+    "                                   int argc, JSValueConst *argv) {\n"
+)
+norm_body_old = (
+    "    val = JS_ToStringCheckObject(ctx, this_val);\n"
+    "    if (JS_IsException(val))\n"
+    "        return val;\n"
+    "    buf = NULL; // appease bogus -Wmaybe-uninitialized warning"
+)
+norm_body_new = (
+    "    val = JS_ToStringCheckObject(ctx, this_val);\n"
+    "    if (JS_IsException(val))\n"
+    "        return val;\n"
+    "    { JSValue _nf = qjs_string_normalize_ascii_fast(ctx, val, argc, argv); if (!JS_IsUninitialized(_nf)) return _nf; } buf = NULL;"
+)
+assert norm_old.count("\n") == norm_new.count("\n")
+assert norm_body_old.count("\n") == norm_body_new.count("\n")
+if patched.count(norm_old) != 1 or patched.count(norm_body_old) != 1:
+    raise ValueError("js_string_normalize anchor changed")
+patched = patched.replace(norm_old, norm_new, 1).replace(norm_body_old, norm_body_new, 1)
+
+arr_red_old = (
+    "static JSValue js_array_reduce(JSContext *ctx, JSValueConst this_val,\n"
+    "                               int argc, JSValueConst *argv, int special)\n"
+    "{\n"
+)
+arr_red_new = (
+    "static JSValue qjs_array_reduce_fast(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int special);\n"
+    "static JSValue js_array_reduce(JSContext *ctx, JSValueConst this_val,\n"
+    "                               int argc, JSValueConst *argv, int special) {\n"
+)
+arr_red_body_old = "    acc = JS_UNDEFINED;\n    val = JS_UNDEFINED;"
+arr_red_body_new = (
+    "    { JSValue _ar = qjs_array_reduce_fast(ctx, this_val, argc, argv, special); if (!JS_IsUninitialized(_ar)) return _ar; }\n"
+    "    acc = JS_UNDEFINED; val = JS_UNDEFINED;"
+)
+assert arr_red_old.count("\n") == arr_red_new.count("\n")
+assert arr_red_body_old.count("\n") == arr_red_body_new.count("\n")
+if patched.count(arr_red_old) != 1 or patched.count(arr_red_body_old) != 1:
+    raise ValueError("js_array_reduce anchor changed")
+patched = patched.replace(arr_red_old, arr_red_new, 1).replace(
+    arr_red_body_old, arr_red_body_new, 1
+)
+
+fixes.append(
+    dict(
+        mechanism="Tier 1 Cuts E-G & OP_append spread: ASCII char cache, split(''), normalize ASCII, direct C RegExp test/replace/match/split, dense reduce, dense OP_append",
+        source="src/common/internal/framework-fastpaths.inc",
+    )
+)
+
+append_old = (
+    "static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)\n"
+    "{\n"
+    "    JSValue iterator, enumobj, method, value;\n"
+)
+append_new = (
+    "static int qjs_append_fast_array(JSContext *ctx, JSValue *sp);\n"
+    "static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp) {\n"
+    "    JSValue iterator, enumobj, method, value; { int _fa = qjs_append_fast_array(ctx, sp); if (likely(_fa != 0)) return _fa > 0 ? 0 : -1; }\n"
+)
+assert append_old.count("\n") == append_new.count("\n")
+if patched.count(append_old) != 1:
+    raise ValueError("js_append_enumerate anchor changed")
+patched = patched.replace(append_old, append_new, 1)
 
 if args.debugger:
     from debugger import core_overlay as debugger_overlay

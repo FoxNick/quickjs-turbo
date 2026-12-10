@@ -702,11 +702,85 @@ if(QJS_BACKPORT_COMPUTED_ASSIGN)
              COMMAND qjs_exe -m
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_vm_computed_assign.js")
 endif()
-add_test(NAME upstream-language COMMAND run-test262 -c tests.conf -f tests/test_language.js)
-add_test(NAME upstream-builtins COMMAND run-test262 -c tests.conf -f tests/test_builtin.js)
-set_tests_properties(upstream-language upstream-builtins PROPERTIES WORKING_DIRECTORY
-                                                                    "${QJS_UPSTREAM_DIR}")
-add_test(NAME upstream-api COMMAND api-test)
+if(TARGET run-test262 AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI")
+    add_test(NAME upstream-language COMMAND run-test262 -c tests.conf -f tests/test_language.js)
+    add_test(NAME upstream-builtins COMMAND run-test262 -c tests.conf -f tests/test_builtin.js)
+    if(UNIX)
+        # Upstream tests/test_std.js runs four synchronous os.exec() fork()/exec()
+        # calls inside a 100 ms pipe-handler timeout. Inside run-test262's shared
+        # worker-threaded process (especially under ASan after 100+ prior tests),
+        # fork() page-table duplication can push those spawns past 100 ms. Isolate
+        # tests/test_std.js in a fresh single-threaded qjs process without touching
+        # any pinned upstream file, while run-test262 runs the remaining 121 tests.
+        file(READ "${QJS_UPSTREAM_DIR}/tests.conf" qjs_upstream_tests_conf)
+        string(REPLACE "testdir=tests" "testdir=${QJS_UPSTREAM_DIR}/tests" qjs_upstream_tests_conf
+                       "${qjs_upstream_tests_conf}")
+        string(REPLACE "\ntests/" "\n${QJS_UPSTREAM_DIR}/tests/" qjs_upstream_tests_conf
+                       "${qjs_upstream_tests_conf}")
+        string(APPEND qjs_upstream_tests_conf "\n${QJS_UPSTREAM_DIR}/tests/test_std.js\n")
+        set(qjs_upstream_tests_conf_file "${CMAKE_CURRENT_BINARY_DIR}/upstream-tests-suite.conf")
+        file(WRITE "${qjs_upstream_tests_conf_file}" "${qjs_upstream_tests_conf}")
+        if(Python3_EXECUTABLE)
+            add_test(
+                NAME upstream-tests-suite
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --max-nofile 256 --stream both --expect-regex "Result: 0/121 errors" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:run-test262>" -t 1 -c
+                    "${qjs_upstream_tests_conf_file}")
+            add_test(
+                NAME upstream-test-std
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --max-nofile 256 --stream both --expect-regex "^$" --max-retries 2
+                    --retry-on-regex "second pipe handler was not called" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:qjs_exe>" --std
+                    tests/test_std.js)
+        else()
+            add_test(
+                NAME upstream-tests-suite
+                COMMAND
+                    /bin/sh -c "ulimit -S -n 256 2>/dev/null || true; exec \"$@\"" _
+                    ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:run-test262>" -t 1 -c
+                    "${qjs_upstream_tests_conf_file}")
+            add_test(
+                NAME upstream-test-std
+                COMMAND
+                    /bin/sh -c "ulimit -S -n 256 2>/dev/null || true; exec \"$@\"" _
+                    ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:qjs_exe>" --std
+                    tests/test_std.js)
+        endif()
+        set_tests_properties(upstream-language upstream-builtins upstream-tests-suite
+                             upstream-test-std PROPERTIES WORKING_DIRECTORY "${QJS_UPSTREAM_DIR}")
+        set_tests_properties(upstream-test-std PROPERTIES RUN_SERIAL TRUE)
+    else()
+        if(Python3_EXECUTABLE)
+            add_test(
+                NAME upstream-tests-suite
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --stream both --expect-regex "Result: 0/122 errors" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:run-test262>" -t 1 -c
+                    tests.conf)
+        else()
+            add_test(NAME upstream-tests-suite COMMAND run-test262 -t 1 -c tests.conf)
+        endif()
+        set_tests_properties(upstream-language upstream-builtins upstream-tests-suite
+                             PROPERTIES WORKING_DIRECTORY "${QJS_UPSTREAM_DIR}")
+    endif()
+endif()
+if(TARGET api-test)
+    add_test(NAME upstream-api COMMAND api-test)
+endif()
+if(TARGET lre-test)
+    add_test(NAME upstream-lre COMMAND lre-test)
+endif()
+if(TARGET function_source)
+    add_test(NAME upstream-function-source COMMAND function_source)
+endif()
 add_test(NAME interpreter-semantics
          COMMAND qjs_exe -m "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_vm_semantics.js")
 add_test(NAME interpreter-character-set-leaf
@@ -914,20 +988,175 @@ endif()
 if(QJS_HYBRID_GC
    AND QJS_BACKPORT_CONTEXT_OOM
    AND NOT QJS_BACKPORT_NATIVE_MODULES)
-    foreach(hybrid_mode default off no-partial no-fast-rc)
-        add_test(NAME interpreter-hybrid-gc-${hybrid_mode}
-                 COMMAND qjs_exe --std
-                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_hybrid_gc_ab.js")
-        set_tests_properties(
-            interpreter-hybrid-gc-${hybrid_mode}
-            PROPERTIES PASS_REGULAR_EXPRESSION "HYBRID_GC_AB_TORTURE_OK" FAIL_REGULAR_EXPRESSION
-                       "Error:|Assertion failed")
+    set(_qjs_hybrid_gc_specs
+        "default::3" "off:QJS_DISABLE_HYBRID_GC=1:0" "no-partial:QJS_DISABLE_PARTIAL_CYCLE=1:2"
+        "no-fast-rc:QJS_DISABLE_FAST_RC=1:1")
+    foreach(_qjs_hgc_spec IN LISTS _qjs_hybrid_gc_specs)
+        string(REPLACE ":" ";" _qjs_hgc_parts "${_qjs_hgc_spec}")
+        list(GET _qjs_hgc_parts 0 hybrid_mode)
+        list(GET _qjs_hgc_parts 1 hybrid_env)
+        list(GET _qjs_hgc_parts 2 hybrid_expected_mode)
+        set(_qjs_hgc_regex
+            "HYBRID_GC_AB_TORTURE_OK[\\s\\S]*HYBRID_GC \\{\"mode\":${hybrid_expected_mode},")
+        if(CMAKE_SYSTEM_NAME STREQUAL "WASI" AND CMAKE_CROSSCOMPILING_EMULATOR)
+            set(_qjs_hgc_wasi_env --env QJS_HYBRID_GC_REPORT=1)
+            if(hybrid_env)
+                list(APPEND _qjs_hgc_wasi_env --env "${hybrid_env}")
+            endif()
+            if(Python3_EXECUTABLE)
+                add_test(
+                    NAME interpreter-hybrid-gc-${hybrid_mode}
+                    COMMAND
+                        "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                        --stream both --expect-regex "${_qjs_hgc_regex}" --
+                        ${CMAKE_CROSSCOMPILING_EMULATOR} ${_qjs_hgc_wasi_env}
+                        "$<TARGET_FILE:qjs_exe>" --std
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_hybrid_gc_ab.js")
+            else()
+                add_test(
+                    NAME interpreter-hybrid-gc-${hybrid_mode}
+                    COMMAND
+                        ${CMAKE_CROSSCOMPILING_EMULATOR} ${_qjs_hgc_wasi_env}
+                        "$<TARGET_FILE:qjs_exe>" --std
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_hybrid_gc_ab.js")
+                set_tests_properties(
+                    interpreter-hybrid-gc-${hybrid_mode}
+                    PROPERTIES PASS_REGULAR_EXPRESSION "${_qjs_hgc_regex}" FAIL_REGULAR_EXPRESSION
+                               "Error:|Assertion failed")
+            endif()
+        else()
+            if(Python3_EXECUTABLE)
+                add_test(
+                    NAME interpreter-hybrid-gc-${hybrid_mode}
+                    COMMAND
+                        "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                        --stream both --expect-regex "${_qjs_hgc_regex}" --
+                        ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:qjs_exe>" --std
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_hybrid_gc_ab.js")
+            else()
+                add_test(NAME interpreter-hybrid-gc-${hybrid_mode}
+                         COMMAND qjs_exe --std
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_hybrid_gc_ab.js")
+                set_tests_properties(
+                    interpreter-hybrid-gc-${hybrid_mode}
+                    PROPERTIES PASS_REGULAR_EXPRESSION "${_qjs_hgc_regex}" FAIL_REGULAR_EXPRESSION
+                               "Error:|Assertion failed")
+            endif()
+            if(hybrid_env)
+                set_tests_properties(interpreter-hybrid-gc-${hybrid_mode}
+                                     PROPERTIES ENVIRONMENT "QJS_HYBRID_GC_REPORT=1;${hybrid_env}")
+            else()
+                set_tests_properties(interpreter-hybrid-gc-${hybrid_mode}
+                                     PROPERTIES ENVIRONMENT "QJS_HYBRID_GC_REPORT=1")
+            endif()
+        endif()
     endforeach()
-    set_tests_properties(interpreter-hybrid-gc-off PROPERTIES ENVIRONMENT "QJS_DISABLE_HYBRID_GC=1")
-    set_tests_properties(interpreter-hybrid-gc-no-partial PROPERTIES ENVIRONMENT
-                                                                     "QJS_DISABLE_PARTIAL_CYCLE=1")
-    set_tests_properties(interpreter-hybrid-gc-no-fast-rc PROPERTIES ENVIRONMENT
-                                                                     "QJS_DISABLE_FAST_RC=1")
+endif()
+
+if(QJS_ENABLE_ASAN)
+    add_executable(interpreter-test-arena_asan_poison tests/common/test_arena_asan_poison.c)
+    target_compile_features(interpreter-test-arena_asan_poison PRIVATE c_std_11)
+    target_link_libraries(interpreter-test-arena_asan_poison PRIVATE qjs)
+    if(QJS_ASAN_POISON_ARENA)
+        if(Python3_EXECUTABLE)
+            add_test(
+                NAME interpreter-arena-asan-poison
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --expect-regex "ARENA_ASAN_POISON_OK host_mallocs=[1-4]\\b" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR}
+                    "$<TARGET_FILE:interpreter-test-arena_asan_poison>")
+        else()
+            add_test(NAME interpreter-arena-asan-poison COMMAND interpreter-test-arena_asan_poison)
+            set_tests_properties(interpreter-arena-asan-poison PROPERTIES PASS_REGULAR_EXPRESSION
+                                                                          "ARENA_ASAN_POISON_OK")
+        endif()
+        if(Python3_EXECUTABLE)
+            add_test(
+                NAME interpreter-arena-asan-poison-trap
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --expect-nonzero --stream both --forbid-regex "UNEXPECTED_SURVIVAL"
+                    --expect-regex "ERROR: AddressSanitizer: use-after-poison" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR}
+                    "$<TARGET_FILE:interpreter-test-arena_asan_poison>" --expect-poison-trap)
+            add_test(
+                NAME interpreter-arena-asan-hybrid-gc-trap
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --expect-nonzero --stream both --forbid-regex "UNEXPECTED_SURVIVAL"
+                    --expect-regex "ERROR: AddressSanitizer: use-after-poison" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR}
+                    "$<TARGET_FILE:interpreter-test-arena_asan_poison>" --expect-hybrid-gc-trap)
+            add_test(
+                NAME interpreter-arena-asan-double-free-trap
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --expect-nonzero --stream both --forbid-regex "UNEXPECTED_SURVIVAL"
+                    --expect-regex
+                    "JSArena double-free detected[\\s\\S]*AddressSanitizer: use-after-poison" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR}
+                    "$<TARGET_FILE:interpreter-test-arena_asan_poison>" --expect-double-free-trap)
+            set_tests_properties(
+                interpreter-arena-asan-poison-trap interpreter-arena-asan-hybrid-gc-trap
+                interpreter-arena-asan-double-free-trap
+                PROPERTIES ENVIRONMENT
+                           "ASAN_OPTIONS=abort_on_error=0:detect_leaks=0:halt_on_error=1")
+        else()
+            add_test(NAME interpreter-arena-asan-poison-trap
+                     COMMAND interpreter-test-arena_asan_poison --expect-poison-trap)
+            set_tests_properties(
+                interpreter-arena-asan-poison-trap
+                PROPERTIES ENVIRONMENT
+                           "ASAN_OPTIONS=abort_on_error=0:detect_leaks=0:halt_on_error=1"
+                           PASS_REGULAR_EXPRESSION
+                           "ERROR: AddressSanitizer: use-after-poison"
+                           FAIL_REGULAR_EXPRESSION
+                           "UNEXPECTED_SURVIVAL")
+            add_test(NAME interpreter-arena-asan-hybrid-gc-trap
+                     COMMAND interpreter-test-arena_asan_poison --expect-hybrid-gc-trap)
+            set_tests_properties(
+                interpreter-arena-asan-hybrid-gc-trap
+                PROPERTIES ENVIRONMENT
+                           "ASAN_OPTIONS=abort_on_error=0:detect_leaks=0:halt_on_error=1"
+                           PASS_REGULAR_EXPRESSION
+                           "ERROR: AddressSanitizer: use-after-poison"
+                           FAIL_REGULAR_EXPRESSION
+                           "UNEXPECTED_SURVIVAL")
+            add_test(NAME interpreter-arena-asan-double-free-trap
+                     COMMAND interpreter-test-arena_asan_poison --expect-double-free-trap)
+            set_tests_properties(
+                interpreter-arena-asan-double-free-trap
+                PROPERTIES ENVIRONMENT
+                           "ASAN_OPTIONS=abort_on_error=0:detect_leaks=0:halt_on_error=1"
+                           PASS_REGULAR_EXPRESSION
+                           "JSArena double-free detected"
+                           FAIL_REGULAR_EXPRESSION
+                           "UNEXPECTED_SURVIVAL")
+        endif()
+    else()
+        if(Python3_EXECUTABLE)
+            add_test(
+                NAME interpreter-arena-asan-default-bypass
+                COMMAND
+                    "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+                    --expect-regex "ARENA_ASAN_DEFAULT_BYPASS_OK host_mallocs=[0-9]+" --
+                    ${CMAKE_CROSSCOMPILING_EMULATOR}
+                    "$<TARGET_FILE:interpreter-test-arena_asan_poison>")
+        else()
+            add_test(NAME interpreter-arena-asan-default-bypass
+                     COMMAND interpreter-test-arena_asan_poison)
+            set_tests_properties(interpreter-arena-asan-default-bypass
+                                 PROPERTIES PASS_REGULAR_EXPRESSION "ARENA_ASAN_DEFAULT_BYPASS_OK")
+        endif()
+    endif()
 endif()
 
 if(QJS_BACKPORT_CONTEXT_OOM)
@@ -943,8 +1172,18 @@ endif()
 add_executable(interpreter-test-turbo_api tests/common/test_turbo_api.c)
 target_compile_features(interpreter-test-turbo_api PRIVATE c_std_11)
 target_link_libraries(interpreter-test-turbo_api PRIVATE quickjs-turbo::qjs)
-add_test(NAME interpreter-turbo-api COMMAND interpreter-test-turbo_api)
-set_tests_properties(interpreter-turbo-api PROPERTIES PASS_REGULAR_EXPRESSION "TURBO_API_PASS")
+if(Python3_EXECUTABLE)
+    add_test(
+        NAME interpreter-turbo-api
+        COMMAND
+            "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/stability/run_stability_test.py"
+            --expect-regex "TURBO_API_PASS" -- ${CMAKE_CROSSCOMPILING_EMULATOR}
+            "$<TARGET_FILE:interpreter-test-turbo_api>")
+else()
+    add_test(NAME interpreter-turbo-api COMMAND interpreter-test-turbo_api)
+    set_tests_properties(interpreter-turbo-api PROPERTIES PASS_REGULAR_EXPRESSION "TURBO_API_PASS")
+endif()
 if(Python3_EXECUTABLE
    AND NOT EMSCRIPTEN
    AND NOT CMAKE_SYSTEM_NAME STREQUAL "WASI")
@@ -963,11 +1202,17 @@ if(QJS_DEBUGGER)
     add_executable(interpreter-test-debugger_core tests/common/test_debugger_core.c)
     target_compile_features(interpreter-test-debugger_core PRIVATE c_std_11)
     target_link_libraries(interpreter-test-debugger_core PRIVATE quickjs-turbo::qjs)
+    if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
+        target_link_options(interpreter-test-debugger_core PRIVATE -Wl,-z,stack-size=1048576)
+    endif()
     add_test(NAME interpreter-debugger-core COMMAND interpreter-test-debugger_core)
 
     add_executable(interpreter-test-cdp_protocol tests/common/test_cdp_protocol.c)
     target_compile_features(interpreter-test-cdp_protocol PRIVATE c_std_11)
     target_link_libraries(interpreter-test-cdp_protocol PRIVATE quickjs-turbo::qjs-cdp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
+        target_link_options(interpreter-test-cdp_protocol PRIVATE -Wl,-z,stack-size=1048576)
+    endif()
     add_test(NAME interpreter-cdp-protocol COMMAND interpreter-test-cdp_protocol)
 
     if(Python3_EXECUTABLE
@@ -1036,6 +1281,50 @@ target_compile_features(interpreter-test-p0_p2_host PRIVATE c_std_11)
 target_link_libraries(interpreter-test-p0_p2_host PRIVATE quickjs-turbo::qjs)
 add_test(NAME interpreter-p0-p2-host COMMAND interpreter-test-p0_p2_host)
 set_tests_properties(interpreter-p0-p2-host PROPERTIES PASS_REGULAR_EXPRESSION "P0_P2_HOST_PASS")
+
+add_test(NAME interpreter-platform-fastpaths
+         COMMAND qjs_exe "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_platform_fastpaths.js")
+add_test(NAME interpreter-platform-fastpaths-script
+         COMMAND qjs_exe --script
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_platform_fastpaths.js")
+if(CMAKE_SYSTEM_NAME STREQUAL "WASI" AND CMAKE_CROSSCOMPILING_EMULATOR)
+    set(_qjs_wasi_emu ${CMAKE_CROSSCOMPILING_EMULATOR})
+    list(GET _qjs_wasi_emu 0 _qjs_wasi_emu_bin)
+    list(REMOVE_AT _qjs_wasi_emu 0)
+    add_test(
+        NAME interpreter-platform-fastpaths-c
+        COMMAND
+            "${_qjs_wasi_emu_bin}" --env QJS_DISABLE_INTERP_FRAME=1 --env
+            QJS_DISABLE_INTERNAL_INTERP=1 ${_qjs_wasi_emu} $<TARGET_FILE:qjs_exe>
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_platform_fastpaths.js")
+else()
+    add_test(NAME interpreter-platform-fastpaths-c
+             COMMAND qjs_exe "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test_platform_fastpaths.js")
+    set_tests_properties(
+        interpreter-platform-fastpaths-c
+        PROPERTIES ENVIRONMENT "QJS_DISABLE_INTERP_FRAME=1;QJS_DISABLE_INTERNAL_INTERP=1")
+endif()
+set_tests_properties(
+    interpreter-platform-fastpaths interpreter-platform-fastpaths-script
+    interpreter-platform-fastpaths-c
+    PROPERTIES PASS_REGULAR_EXPRESSION "PLATFORM_FASTPATHS_OK" FAIL_REGULAR_EXPRESSION
+               "FAIL|Error:|Assertion failed")
+
+add_executable(interpreter-test-fastpaths_oom tests/common/native_fastpaths_oom.c)
+target_compile_features(interpreter-test-fastpaths_oom PRIVATE c_std_11)
+target_link_libraries(interpreter-test-fastpaths_oom PRIVATE quickjs-turbo::qjs)
+if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
+    target_link_options(interpreter-test-fastpaths_oom PRIVATE -Wl,-z,stack-size=1048576)
+endif()
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(interpreter-test-fastpaths_oom PRIVATE -UNDEBUG)
+elseif(WIN32)
+    target_compile_options(interpreter-test-fastpaths_oom PRIVATE /UNDEBUG)
+endif()
+add_test(NAME interpreter-fastpaths-oom COMMAND interpreter-test-fastpaths_oom)
+set_tests_properties(
+    interpreter-fastpaths-oom PROPERTIES PASS_REGULAR_EXPRESSION "FASTPATHS_OOM_OK.*live=0 bytes=0"
+                                         FAIL_REGULAR_EXPRESSION "Assertion failed|Error:")
 
 # Build an isolated, non-installed probe test target carrying QJS_TEST_CTOR_CACHE_PROBES=1
 # so shipping qjs / qjs_exe / SDK artifacts never carry test-only probe code or symbols,
@@ -1228,6 +1517,7 @@ set(qjs_stability_targets
     "stability-bytecode-roundtrip:tests/common/stability/test_bytecode_roundtrip.c:STABILITY_BYTECODE_ROUNDTRIP_OK.*live=0 bytes=0"
     "stability-fuzz-bytecode-read:tests/common/fuzzing/fuzz_bytecode_read.c:FUZZ_BYTECODE_READ_OK.*live=0 bytes=0"
     "stability-fuzz-regexp-json:tests/common/fuzzing/fuzz_regexp_json.c:FUZZ_REGEXP_JSON_OK.*live=0 bytes=0"
+    "stability-fuzz-gc-graph:tests/common/fuzzing/fuzz_gc_graph.c:FUZZ_GC_GRAPH_OK runs=131 curated_steps=18 total_steps=[1-9][0-9]* op_mask=0xffff .*live=0 bytes=0"
 )
 foreach(entry IN LISTS qjs_stability_targets)
     string(REPLACE ":" ";" parts "${entry}")
@@ -1261,3 +1551,39 @@ foreach(entry IN LISTS qjs_stability_targets)
         add_test(NAME "${st_name}" COMMAND "${st_name}")
     endif()
 endforeach()
+
+# Native ASM VM backends require ASan fake-stack disabled so JS_GetStackPointer()
+# matches rt->stack_top even when developers run ctest without exporting ASAN_OPTIONS.
+if(QJS_ENABLE_ASAN
+   AND QJS_ENABLE_INTERP_FRAME
+   AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
+    set(_qjs_native_asan_tests
+        stability-oom-sweep
+        stability-soak-memory
+        stability-fault-recovery
+        stability-mt-runtime
+        stability-bytecode-roundtrip
+        stability-fuzz-bytecode-read
+        stability-fuzz-regexp-json
+        stability-fuzz-gc-graph)
+    if(QJS_HYBRID_GC
+       AND QJS_BACKPORT_CONTEXT_OOM
+       AND NOT QJS_BACKPORT_NATIVE_MODULES)
+        list(APPEND _qjs_native_asan_tests interpreter-hybrid-gc-default interpreter-hybrid-gc-off
+             interpreter-hybrid-gc-no-partial interpreter-hybrid-gc-no-fast-rc)
+    endif()
+    if(QJS_ASAN_POISON_ARENA)
+        list(APPEND _qjs_native_asan_tests interpreter-arena-asan-poison)
+    else()
+        list(APPEND _qjs_native_asan_tests interpreter-arena-asan-default-bypass)
+    endif()
+    foreach(_t IN LISTS _qjs_native_asan_tests)
+        if(TEST "${_t}")
+            set_property(
+                TEST "${_t}"
+                APPEND
+                PROPERTY ENVIRONMENT_MODIFICATION
+                         "ASAN_OPTIONS=string_prepend:detect_stack_use_after_return=0:")
+        endif()
+    endforeach()
+endif()

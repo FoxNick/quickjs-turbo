@@ -89,6 +89,9 @@ def verify_rendered_perf_site(
     app_js_path,
     site_data_path,
     *,
+    realworld_data_path,
+    release_tag,
+    cohort_short,
     wasm_ctx,
     android_ctx,
     history_ctx,
@@ -100,9 +103,10 @@ def verify_rendered_perf_site(
 const fs = require("fs");
 const vm = require("vm");
 
-const [appJsPath, siteDataPath] = process.argv.slice(1);
+const [appJsPath, siteDataPath, realworldDataPath] = process.argv.slice(1);
 const appSrc = fs.readFileSync(appJsPath, "utf8");
 const siteData = JSON.parse(fs.readFileSync(siteDataPath, "utf8"));
+const realworldData = JSON.parse(fs.readFileSync(realworldDataPath, "utf8"));
 
 const elements = new Map();
 function makeEl(id) {
@@ -144,7 +148,11 @@ const ctx = vm.createContext({
   localStorage: { getItem: () => null, setItem() {} },
   navigator: { clipboard: { writeText: async () => {} } },
   ResizeObserver: class { observe() {} },
-  fetch: async () => ({ ok: true, status: 200, json: async () => siteData }),
+  fetch: async (url) => ({
+    ok: true,
+    status: 200,
+    json: async () => (String(url).includes("realworld-npm100") ? realworldData : siteData),
+  }),
   setTimeout,
   clearTimeout,
 });
@@ -155,8 +163,16 @@ const ctx = vm.createContext({
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
+  const headerVersion = document.getElementById("header-version").textContent;
+  const heroReleaseHref = document.getElementById("hero-release-link").href || "";
+  const footerAuditHref = document.getElementById("footer-audit-link").href || "";
   const versionInspectorHtml = document.getElementById("version-inspector").innerHTML;
   const wasmSpotlightHtml = document.getElementById("wasm-spotlight").innerHTML;
+  const rwKpisHtml = document.getElementById("rw-kpis").innerHTML;
+  const rwCategoriesHtml = document.getElementById("rw-categories-panel").innerHTML;
+  const rwDistHtml = document.getElementById("rw-dist-panel").innerHTML;
+  const rwDrawerBodyHtml = document.getElementById("rw-drawer-body").innerHTML;
+  const rwTableBodyHtml = document.getElementById("rw-table-body").innerHTML;
 
   vm.runInContext('selectedPlatform = "wasm32-wasi"; renderPlatformPanel();', ctx);
   const wasmPanelHtml = document.getElementById("platform-panel").innerHTML;
@@ -164,11 +180,46 @@ const ctx = vm.createContext({
   vm.runInContext('selectedPlatform = "android-arm64"; renderPlatformPanel();', ctx);
   const androidPanelHtml = document.getElementById("platform-panel").innerHTML;
 
+  const heroDocker = vm.runInContext(
+    'selectedHeroCmd = "docker"; LIVE_RELEASE = null; getHeroCmdState();',
+    ctx
+  );
+  const heroDebug = vm.runInContext(
+    'selectedHeroCmd = "debug"; LIVE_RELEASE = null; getHeroCmdState();',
+    ctx
+  );
+  const heroSdkStaticOverride = vm.runInContext(
+    'selectedHeroCmd = "sdk"; selectedSdkTarget = "linux-x86_64"; LIVE_RELEASE = null;'
+      + ' const _prevVer = DATA.latestVersion; DATA.latestVersion = "v0.17.0-turbo.99";'
+      + ' const _res = getHeroCmdState(); DATA.latestVersion = _prevVer; _res;',
+    ctx
+  );
+  const heroSdkPartialLive = vm.runInContext(
+    'selectedHeroCmd = "sdk"; selectedSdkTarget = "linux-x86_64";'
+      + ' LIVE_RELEASE = { tag_name: "v0.17.0-turbo.99",'
+      + ' html_url: "https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.17.0-turbo.99",'
+      + ' assets: [{ name: "SHA256SUMS.txt", browser_download_url: "https://example.invalid/SHA256SUMS.txt" }] };'
+      + ' const _partial = getHeroCmdState(); LIVE_RELEASE = null; _partial;',
+    ctx
+  );
+
   process.stdout.write(JSON.stringify({
+    headerVersion,
+    heroReleaseHref,
+    footerAuditHref,
     versionInspectorHtml,
     wasmSpotlightHtml,
+    rwKpisHtml,
+    rwCategoriesHtml,
+    rwDistHtml,
+    rwDrawerBodyHtml,
+    rwTableBodyHtml,
     wasmPanelHtml,
     androidPanelHtml,
+    heroDocker,
+    heroDebug,
+    heroSdkStaticOverride,
+    heroSdkPartialLive,
   }));
 })().catch((err) => {
   console.error(err);
@@ -176,7 +227,7 @@ const ctx = vm.createContext({
 });
 """
     proc = subprocess.run(
-        [node, "-e", driver, str(app_js_path), str(site_data_path)],
+        [node, "-e", driver, str(app_js_path), str(site_data_path), str(realworld_data_path)],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -186,6 +237,44 @@ const ctx = vm.createContext({
         f"perf-site Node render failed (rc={proc.returncode}): {proc.stderr.strip()}",
     )
     rendered = json.loads(proc.stdout)
+
+    # 0. Release badge, SDK release link, and audit-summary link.
+    check(
+        rendered["headerVersion"] == release_tag,
+        f"Rendered headerVersion mismatch: got {rendered['headerVersion']!r}, expected {release_tag!r}",
+    )
+    check(
+        f"/releases/tag/{release_tag}" in rendered["heroReleaseHref"],
+        f"Rendered heroReleaseHref mismatch: {rendered['heroReleaseHref']!r}",
+    )
+    check(
+        f"vm/docs/benchmarks/{cohort_short}/AUDIT-SUMMARY-{cohort_short}.md"
+        in rendered["footerAuditHref"],
+        f"Rendered footerAuditHref mismatch: {rendered['footerAuditHref']!r}",
+    )
+
+    # 0b. Hero run/debug commands (loopback-only + PowerShell/POSIX mount) & SDK fallback regressions.
+    check(
+        '-v "${PWD}:/work"' in rendered["heroDocker"]["cmd"],
+        f"Hero Docker command must quote ${{PWD}}:/work: {rendered['heroDocker']['cmd']!r}",
+    )
+    check(
+        '-p 127.0.0.1:9229:9229 -v "${PWD}:/work"' in rendered["heroDebug"]["cmd"],
+        f"Hero Debug command must bind 127.0.0.1:9229:9229: {rendered['heroDebug']['cmd']!r}",
+    )
+    check(
+        "v0.17.0-turbo.99" in rendered["heroSdkStaticOverride"]["actionHref"]
+        and "v0.17.0-turbo.99" in rendered["heroSdkStaticOverride"]["cmd"],
+        "Hero SDK offline fallback must use DATA.latestVersion instead of hardcoded version: "
+        f"{rendered['heroSdkStaticOverride']!r}",
+    )
+    check(
+        "/releases/download/" not in rendered["heroSdkPartialLive"]["actionHref"]
+        and "/releases/tag/v0.17.0-turbo.99" in rendered["heroSdkPartialLive"]["actionHref"]
+        and "Unavailable" in rendered["heroSdkPartialLive"]["actionLabel"],
+        "Hero SDK partial-assets live response must not fabricate missing tarball URLs: "
+        f"{rendered['heroSdkPartialLive']!r}",
+    )
 
     # 1. Wasm footprint compressed size delta badge & exact per-workload page percentages.
     expected_badge = (
@@ -236,6 +325,48 @@ const ctx = vm.createContext({
             f"Rendered versionInspectorHtml: missing {label} token {token!r}",
         )
 
+    # 4. Real-World npm 100 interactive section (#realworld).
+    rw = read(realworld_data_path)
+    ov = rw["overall"]
+    up = rw["upstream"]
+    node_disp = ov.get("vs_node_display", f"~{round(ov['vs_node'] * 100)}%")
+    for label, token in (
+        ("vsNg", f"{ov['vs_ng']:.2f}×"),
+        ("vsBellard", f"{ov['vs_bellard']:.2f}×"),
+        ("vsNode", node_disp),
+        ("verified", f"{rw['verifiedCount']}/{rw['totalPackages']}"),
+        ("upstreamAssertions", f"{up['totalAssertions']:,} PASS"),
+    ):
+        check(
+            token in rendered["rwKpisHtml"],
+            f"Rendered rwKpisHtml: missing {label} token {token!r}",
+        )
+    check(len(rw["categories"]) == 12, "realworld-npm100.json must have 12 categories")
+    for cat in rw["categories"]:
+        check(
+            cat["name"].replace("&", "&amp;") in rendered["rwCategoriesHtml"],
+            f"Rendered rwCategoriesHtml: missing category {cat['name']!r}",
+        )
+    check(
+        '<svg class="rw-dist-svg"' in rendered["rwDistHtml"],
+        "Rendered rwDistHtml: missing 100-library distribution SVG",
+    )
+    for hl in rw["highlights"]:
+        check(
+            hl["name"] in rendered["rwDistHtml"],
+            f"Rendered rwDistHtml: missing highlight tile {hl['name']!r}",
+        )
+    for suite in up["suites"]:
+        check(
+            suite["name"] in rendered["rwDrawerBodyHtml"],
+            f"Rendered rwDrawerBodyHtml: missing upstream suite {suite['name']!r}",
+        )
+    check(
+        rendered["rwTableBodyHtml"].count("<tr>") == rw["totalPackages"],
+        f"Rendered rwTableBodyHtml: expected {rw['totalPackages']} rows, "
+        f"got {rendered['rwTableBodyHtml'].count('<tr>')}",
+    )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -247,19 +378,21 @@ def main():
     linux = site["platforms"]["linux-x86_64"]
     receipt = read(root / linux["receipt"])
     tag = "v" + (root / "vm/VERSION").read_text(encoding="utf-8").strip()
-    check(tag == site["latestVersion"] == receipt["tag"], "Product, site and receipt tags differ")
+    cohort_tag = site.get("benchmarkCohort", tag)
+    check(tag == site["latestVersion"], "Product and site release tags differ")
+    check(cohort_tag == receipt["tag"], "Benchmark cohort and receipt tags differ")
     check(linux["baselineLabel"].split()[0] == receipt["tag"], "Linux cohort and receipt differ")
     results = summarize(receipt)
     history = site["versionHistory"]
     check(
         history[-1]["version"] == receipt["tag"], "History must end with the measured Linux release"
     )
-    for entry, role in zip(history[-2:], ("previous", "turbo")):
+    history_by_version = {entry["version"]: entry for entry in history}
+    for role in ("previous", "turbo"):
         expected = results[role]
-        check(
-            entry["version"] == receipt["engines"][role]["version"],
-            "History control or release differs",
-        )
+        role_ver = receipt["engines"][role]["version"]
+        check(role_ver in history_by_version, f"History missing {role} version {role_ver}")
+        entry = history_by_version[role_ver]
         check(entry["date"] == receipt["date_started"], "History measurement date differs")
         fields = {
             "v8Score": expected["v8v7"],
@@ -293,7 +426,7 @@ def main():
         )
     readme = (root / "README.md").read_text(encoding="utf-8").replace("`", "")
     report_path = site["heroComparison"]["sourceDoc"]
-    short_version = tag.split("-")[-1]
+    short_version = cohort_tag.split("-")[-1]
     check(Path(report_path).name == f"BENCHMARK-{short_version}.md", "Wrong release report")
     links = re.findall(r"\[([^\]\n]+)\]\(([^)\n]+)\)", readme)
     version_label = re.compile(rf"\b{re.escape(short_version)}\b")
@@ -345,11 +478,11 @@ def main():
         if platform == "wasm32-wasi":
             check(
                 raw.get("platform") == platform
-                and raw.get("base_release_tag") == tag
-                and raw.get("cohort") == f"post-{tag}-dev"
+                and raw.get("tag") == cohort_tag
+                and raw.get("cohort") == cohort_tag
                 and bool(raw.get("source_commit"))
                 and raw["source_commit"] in panel["baselineLabel"],
-                f"{platform}: wrong dev snapshot cohort attribution",
+                f"{platform}: wrong release cohort attribution",
             )
             report_link = os.path.relpath(panel["sourceDoc"], Path(report_path).parent).replace(
                 "\\", "/"
@@ -441,8 +574,7 @@ def main():
             wt_js_ng = wt["jetstream11"]["geomean_ms"]["ng"]
             wt_sub = panel["jetstream17"]["subtitle"]
             check(
-                f"{wt_js_turbo:.2f} ms" in wt_sub
-                and f"{wt_js_ng / wt_js_turbo:.2f}× NG" in wt_sub,
+                f"{wt_js_turbo:.2f} ms" in wt_sub and f"{wt_js_ng / wt_js_turbo:.2f}× NG" in wt_sub,
                 f"{platform}: Wasmtime JetStream subtitle mismatch: {wt_sub}",
             )
             fp = panel["wasmFootprint"]
@@ -476,16 +608,18 @@ def main():
                 "wt_subtitle_token": f"{wt_js_turbo:.2f} ms ({wt_js_ng / wt_js_turbo:.2f}× NG)",
             }
             app_js = args.app_js.read_text(encoding="utf-8")
-            check("+14.1 KiB" not in app_js, f"{platform}: hardcoded size badge in perf-site/app.js")
+            check(
+                "+14.1 KiB" not in app_js, f"{platform}: hardcoded size badge in perf-site/app.js"
+            )
             continue
         if platform == "android-arm64":
             check(
                 raw.get("platform") == platform
-                and raw.get("base_release_tag") == tag
-                and raw.get("cohort") == f"post-{tag}-dev"
+                and raw.get("tag") == cohort_tag
+                and raw.get("cohort") == cohort_tag
                 and bool(raw.get("source_commit"))
                 and raw["source_commit"] in panel["baselineLabel"],
-                f"{platform}: wrong dev snapshot cohort attribution",
+                f"{platform}: wrong release cohort attribution",
             )
             check(
                 raw.get("excludes_node_jitless") is True and "node" not in raw["engines"],
@@ -563,14 +697,22 @@ def main():
             )
             android_render_ctx = {"source_commit": raw["source_commit"]}
             continue
-        if platform in ("macos-x86_64", "macos-arm64", "win64-msvc"):
+        if platform in ("win64-msvc", "macos-x86_64", "macos-arm64"):
+            plat_commit = raw["source_commits"]["main"][:8]
             check(
-                raw["tag"] == panel["baselineLabel"] == tag and raw["platform"] == platform,
-                f"{platform}: wrong release cohort",
+                raw["platform"] == platform
+                and (
+                    raw["tag"] == panel["baselineLabel"] == cohort_tag
+                    or (
+                        panel["baselineLabel"].startswith(raw["tag"])
+                        and plat_commit in panel["baselineLabel"]
+                    )
+                ),
+                f"{platform}: wrong release or carried-forward baseline cohort",
             )
         else:
             check(
-                raw["tag"] == panel["baselineLabel"] == tag and raw["platform"] == platform,
+                raw["tag"] == panel["baselineLabel"] == cohort_tag and raw["platform"] == platform,
                 f"{platform}: wrong release cohort",
             )
             check(
@@ -626,11 +768,19 @@ def main():
                 panel["jetstream17"]["summary"][field] == totals[peer]["js17"],
                 f"{platform}: {field}",
             )
-        if "previous" in totals and totals["previous"]["js17"] and totals["turbo"]["js17"]:
+        if (
+            raw["tag"] == cohort_tag
+            and "previous" in totals
+            and totals["previous"]["js17"]
+            and totals["turbo"]["js17"]
+        ):
             same_host_js17_drops[platform] = (
                 1.0 - totals["turbo"]["js17"] / totals["previous"]["js17"]
             ) * 100.0
-    check(len(same_host_js17_drops) >= 5, f"Expected >=5 same-host JetStream-17 cohorts, got {same_host_js17_drops}")
+    check(
+        len(same_host_js17_drops) >= 5,
+        f"Expected >=5 same-host JetStream-17 cohorts, got {same_host_js17_drops}",
+    )
     min_drop = min(same_host_js17_drops.values())
     max_drop = max(same_host_js17_drops.values())
     expected_summary_range = (
@@ -643,16 +793,20 @@ def main():
     )
     cm = site["compilerMemory"]
     cm_receipt_path = cm["receipt"]
-    check(
-        cm_receipt_path == f"vm/docs/benchmarks/{short_version}/compiler-memory-bundles.json",
-        "Compiler-memory receipt must match current release",
+    cm_dir_match = re.search(
+        r"vm/docs/benchmarks/(turbo\.\d+)/compiler-memory-bundles\.json$", cm_receipt_path
     )
+    check(
+        cm_dir_match is not None,
+        f"Compiler-memory receipt path unexpected: {cm_receipt_path}",
+    )
+    cm_expected_tag = f"v{site['upstream']['version']}-{cm_dir_match.group(1)}"
     cm_raw = read(root / cm_receipt_path)
     check(
-        cm_raw["engines"]["turbo"]["version"] == tag
+        cm_raw["engines"]["turbo"]["version"] == cm_expected_tag
         and cm_raw["engines"]["bellard"]["version"] == "2026-06-04"
         and cm_raw["engines"]["ng"]["version"] == site["upstream"]["version"],
-        "Compiler-memory cohort must compare current turbo, Bellard 2026-06-04, and upstream NG",
+        "Compiler-memory cohort must match receipt directory tag, Bellard 2026-06-04, and upstream NG",
     )
     expected_bundles = ("acorn.bundle.js", "prettier.bundle.js", "typescript-compiler.js")
     check(
@@ -710,9 +864,18 @@ def main():
                 and bell_bytes_str in doc_text,
                 f"{doc_name}: missing compiler-memory row for {name}",
             )
+    realworld_data_path = root / "perf-site/data/realworld-npm100.json"
+    rw_raw = read(realworld_data_path)
+    check(
+        (root / rw_raw["reportDoc"]).is_file(),
+        f"Real-World npm 100 reportDoc missing: {rw_raw['reportDoc']}",
+    )
     verify_rendered_perf_site(
         args.app_js,
         args.site_data,
+        realworld_data_path=realworld_data_path,
+        release_tag=tag,
+        cohort_short=short_version,
         wasm_ctx=wasm_render_ctx,
         android_ctx=android_render_ctx,
         history_ctx={
@@ -723,8 +886,8 @@ def main():
         },
     )
     print(
-        "Verified eight platform cohorts, peer tables, compiler memory, history, "
-        "per-workload charts and rendered perf-site DOM."
+        "Verified eight platform cohorts, real-world npm 100, peer tables, compiler memory, "
+        "history, per-workload charts and rendered perf-site DOM."
     )
 
 

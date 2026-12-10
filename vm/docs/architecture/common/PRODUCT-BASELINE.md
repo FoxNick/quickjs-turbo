@@ -1,28 +1,28 @@
-# QuickJS-Turbo Product Baseline · `v0.17.0-turbo.9` (`80f3ca32`) · 2026-12-07
+# QuickJS-Turbo Product Baseline · `v0.17.0-turbo.11` (Measured on `6508eeea`) · 2026-12-09
 
 ## Platform Summary
 
 | Platform | V8-v7 score ↑ | micro56 ns/op ↓ | JetStream-17 body ms ↓ | V8 peak MiB ↓ |
 | --- | ---: | ---: | ---: | ---: |
-| Linux x86-64 (`80f3ca32`) | 2,374.4 | 35.99 | 128.66 | 172.0 |
-| Linux ARM64 (`80f3ca32`) | 1,352.2 | 57.52 | 205.29 | 173.0 |
-| Android arm64-v8a *(post-`turbo.9` dev `80f3ca32`, static Bionic)* | 1,301.5 | 58.72 | 226.74 | 173.1 |
-| Windows x64 MSVC (`ff322850`) | 2,208.7 | 38.72 | 137.31 | 204.5 |
-| Windows x64 MinGW (`80f3ca32`) | 2,300.8 | 37.32 | 129.77 | 204.7 |
-| macOS x86-64 (i5-7360U) | 2,034.8 | 43.68 | 151.05 | 179.6 |
-| macOS ARM64 (Apple M1) | 3,439.9 | 21.60 | 79.91 | 178.9 |
-| WebAssembly `wasm32` *(post-`turbo.9` dev `80f3ca32`, WASI / Node v24)* | 1,322.0 | 8,521.5 *(total)* | 160.70 *(JS-11)* | 94.2 *(linear)* |
+| Linux x86-64 (`6508eeea`) | 2,425.6 | 35.25 | 124.74 | 172.0 |
+| Linux ARM64 (`6508eeea`) | 1,359.0 | 55.23 | 206.54 | 171.7 |
+| Android arm64-v8a *(`6508eeea`, static Bionic)* | 1,322.6 | 50.45 | 224.87 | 173.2 |
+| Windows x64 MSVC `/MT` (`6508eeea`) | 2,253.0 | 38.29 | 132.83 | 204.6 |
+| Windows x64 MinGW (`6508eeea`) | 2,336.6 | 36.57 | 127.10 | 205.3 |
+| macOS x86-64 (i5-7360U, `6508eeea`) | 2,060.6 | 44.52 | 148.57 | 179.5 |
+| macOS ARM64 (Apple M1, `dd01b293`) | 3,405.2 | 21.46 | 80.63 | 162.3 |
+| WebAssembly `wasm32` *(`6508eeea`, WASI / Node v24)* | 1,298.0 | 8,341.4 *(total)* | 158.30 *(JS-11)* | 95.2 *(linear)* |
 
 ## Linux x86-64 Same-Session Peers and Controls
 
 | Engine | V8-v7 score ↑ | micro56 ns/op ↓ | JetStream-17 body ms ↓ | V8-v7 peak MiB ↓ |
 | --- | ---: | ---: | ---: | ---: |
-| QuickJS-Turbo (turbo.9) | 2,374.4 | 35.99 | 128.66 | 172.0 |
-| Node v24.13.0 --jitless | 2,341.4 | 38.51 | 117.03 | 463.8 |
-| Bellard QuickJS 2026-06-04 | 1,440.1 | 55.72 | 190.60 | 146.0 |
-| QuickJS-NG 0.17.0 | 1,176.0 | 62.75 | 220.62 | 154.6 |
-| QuickJS-Turbo (turbo.9 density) | 2,376.8 | 36.00 | 128.25 | 171.9 |
-| QuickJS-Turbo (turbo.8) | 2,382.7 | 35.84 | 132.11 | 156.2 |
+| QuickJS-Turbo (turbo.11) | 2,425.6 | 35.25 | 124.74 | 172.0 |
+| Node v24.13.0 --jitless | 2,375.1 | 38.45 | 115.65 | 463.5 |
+| Bellard QuickJS 2026-06-04 | 1,455.8 | 55.42 | 188.95 | 146.1 |
+| QuickJS-NG 0.17.0 | 1,193.7 | 61.38 | 219.78 | 154.6 |
+| QuickJS-Turbo (turbo.11 density) | 2,416.5 | 35.21 | 124.90 | 172.0 |
+| QuickJS-Turbo (turbo.10) | 2,395.4 | 34.95 | 127.18 | 171.9 |
 
 ## Real-World Web Frameworks & JSON Date (6 Balanced CPU-2 Blocks)
 
@@ -40,11 +40,28 @@
 | `prettier.bundle.js` | 597.3 KiB | 2,568,544 B (-49.2% NG / -53.6% Bellard) | 5,052,696 B | 5,537,056 B | 4,220 / 7,768 / 8,280 KiB | 77.99 / 76.46 / 84.78 |
 | `typescript-compiler.js` | 1,228.6 KiB | 2,726,872 B (-54.0% NG / -56.4% Bellard) | 5,932,392 B | 6,259,424 B | 3,992 / 8,160 / 9,228 KiB | 54.17 / 59.32 / 67.53 |
 
-- Full cohorts (including MSVC stock NG 2 MiB supplement, Apple M1, Android arm64-v8a, and WebAssembly `WASM32_TURBO`): [BENCHMARK-turbo.9.md](../../benchmarks/turbo.9/BENCHMARK-turbo.9.md)
-- Multi-round external audit closures and 21/21 CI/Debugger/Test262 matrix: [AUDIT-SUMMARY-turbo.9.md](../../benchmarks/turbo.9/AUDIT-SUMMARY-turbo.9.md)
-- Release SDKs and checksums: [v0.17.0-turbo.9](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.17.0-turbo.9)
+- Full cohorts (including MSVC stock NG 2 MiB supplement, Apple M1, Android arm64-v8a, and WebAssembly `WASM32_TURBO`): [BENCHMARK-turbo.11.md](../../benchmarks/turbo.11/BENCHMARK-turbo.11.md)
+- Audit closures and 8-platform CI / Stability / Debugger / Test262 verification: [AUDIT-SUMMARY-turbo.11.md](../../benchmarks/turbo.11/AUDIT-SUMMARY-turbo.11.md) (historical `turbo.10`: [AUDIT-SUMMARY-turbo.10.md](../../benchmarks/turbo.10/AUDIT-SUMMARY-turbo.10.md))
+- Release notes (`v0.17.0-turbo.11`): [v0.17.0-turbo.11.md](../../releases/v0.17.0-turbo.11.md) (previous: [v0.17.0-turbo.10.md](../../releases/v0.17.0-turbo.10.md))
+- Release SDKs and checksums: [v0.17.0-turbo.11](https://github.com/rowanellis-113/quickjs-turbo/releases/tag/v0.17.0-turbo.11)
 
 ## Release Verification
+
+### `v0.17.0-turbo.11` (`b9097c31` / `b9a0f49d`, Native VM Sanitizers, Wave 1–8B, 100 npm Suite & Multi-Arch GHCR Docker)
+
+- **CI** (11/11 jobs across all 8 platforms, Format/Receipts/DAG, rendered perf-site DOM & SDK consumers): [Run 48261394573](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/48261394573) / [Run 48270402058](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/48270402058)
+- **Debugger & CDP Inspector** (9/9 jobs across Linux x64/ARM64, Windows, macOS x64/ARM64, WASI serverless CDP, Debug/ASan/TSan): [Run 48273252875](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/48273252875)
+- **Test262** (7/7 executed platforms passing): [Run 48273252710](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/48273252710)
+- **Runtime Docker Image (GHCR)** (`linux/amd64` + `linux/arm64`, loopback WebSocket CDP smoke & multi-arch manifest): [Run 48276104852](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/48276104852)
+- **Deploy Perf Site to GitHub Pages** (2/2 jobs + rendered DOM verification): [Run 48276104871](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/48276104871)
+
+### `v0.17.0-turbo.10` (`1f0c3e7a` / `924d2343`, 8-Platform Stability & Perf-Site Audit)
+
+- **CI** (11/11 jobs across all 8 platforms, Format/Receipts/DAG, rendered perf-site DOM & SDK consumers): [Run 47732763823](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/47732763823)
+- **Stability & Memory Torture** (11/11 jobs across all 8 platforms in `mode=full`, Portable Debug Zero-Leak, Sanitizers, Differential Fuzz): [Run 47732765054](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/47732765054)
+- **Debugger & CDP Inspector** (8/8 jobs across Linux x64/ARM64, Windows, macOS x64/ARM64, Debug/ASan/TSan): [Run 47732763807](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/47732763807)
+- **Test262** (7/7 executed jobs passing): [Run 47732763758](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/47732763758)
+- **Deploy Perf Site to GitHub Pages** (2/2 jobs + live Node.js rendered DOM verification): [Run 47737487043](https://github.com/rowanellis-113/quickjs-turbo/actions/runs/47737487043)
 
 ### `v0.17.0-turbo.9` (`ff322850`)
 
@@ -144,7 +161,7 @@ Cold-Worker Heap (`cold_heap_probe_t4` on `6ed860a` `libqjs.a`, exact binary KiB
   - `micro56` (4-engine 2-ABBA): `45.49 ns/op` (`sort_bench 0.83 sum_us`, `1.66x` vs Stock NG `75.59` [`55/57`, `sort 3.52x`], `1.59x` vs Bellard `-O3` `72.48` [`49/57`], `1.34x` vs `PORTABLE` `60.90` [`46/57`]); separate paired 2-ABBA vs Node `v26.4 --jitless`: `45.53` vs `42.17 ns/op` (`92.6%`, `25/57` wins, `sort 1.28x`, RSS `6.17` vs `166.12 MiB` [`26.9x` lower]).
   - `JetStream-17` (5-engine same-session per-workload aggregate): `152.40 ms` body (`1.68x` vs Stock NG `256.50 ms` [`16/17`], `1.52x` vs Bellard `-O3` `232.17 ms` [`16/17`], `1.36x` vs `PORTABLE` `207.49 ms` [`13/17`], `80.3%` of Node `122.40 ms` [`5/17` wins vs Node] at `6.00x` lower median RSS [`12.45` vs `74.66 MiB`]).
   - Includes Apple Clang 15 `indirectbr` spill mitigation (probed `-mllvm -tail-dup-indirect-size=4 -mllvm -tail-dup-placement-threshold=8`, cutting `_JS_LegacyCallInternal` stack ops `16.1x` [`21,742 -> 1,352`] and `_JS_CVMResumeInternal` `6.87x` [`10,310 -> 1,501`]), `Release`/`MinSizeRel` `-fomit-frame-pointer` (preserving `Debug`/`RelWithDebInfo`), hot static helper `always_inline` with anchor assertions and complete `adapted_include_files` SHA-256 receipts, exact full-span `__TEXT,__qjs_cvm` DWARF FDE + 24-bit compact-unwind offset + exact push/pop machine-code boundary row checks (`CFA=RSP+72`, `0x04xxxxxx`) + runtime Darwin `libunwind` recovery test using independent Mach-O `getsectiondata` bounds, and Python 3.9 receipt-driven `133`-file pregen/release compatibility (`962/962` CTest + zero-Python pregen + dual-prefix SDK C/C++11 consumer verified).
-- **macOS ARM64 `PORTABLE` (historical)**: cross-compiled on `macos-15-intel` CI prior to the native `MACOS_ARM64` backend landing in `v0.17.0-turbo.9` (see [MACOS-ARM64-RELEASE.md](../arm64/MACOS-ARM64-RELEASE.md)).
+- **macOS ARM64 `PORTABLE` (historical)**: cross-compiled on `macos-15-intel` CI prior to the native `MACOS_ARM64` backend landing in `v0.17.0-turbo.10` (see [MACOS-ARM64-RELEASE.md](../arm64/MACOS-ARM64-RELEASE.md)).
 
 ### 3. Verification & Contract Qualification (`v0.17.0-turbo.4` / `turbo.5`, 2026-11-28)
 
@@ -176,4 +193,5 @@ Cold-Worker Heap (`cold_heap_probe_t4` on `6ed860a` `libqjs.a`, exact binary KiB
 | `v0.17.0-turbo.6` | 2026-11-30 | 2,342.2 | 2.00× (0.17.0) | Default build in the November 30 `turbo.6` session |
 | `v0.17.0-turbo.7` | 2026-12-01 | 2,375.2 | 2.08× (0.17.0) | Default build on Linux x86-64; `turbo.6` scored `2,372.7` in this session |
 | `v0.17.0-turbo.8` | 2026-12-03 | 2,400.8 | 2.07× (0.17.0) | Default build on Linux x86-64 (`+1.90%` vs Node `--jitless`, micro56 `35.70 ns/op`, −51.5% to −58.7% compile heap); `turbo.7` scored `2,379.9` in this session |
-| `v0.17.0-turbo.9` | 2026-12-06 | 2,374.4 | 2.02× (0.17.0) | Default build on Linux x86-64 (`80f3ca32`, `+1.41%` vs Node `--jitless`, JetStream-17 `128.66 ms` [`-2.61%` vs t.8], `+35.4%` Orders QPS, `10.75×` Date JSON); `turbo.8` scored `2,382.7` in this session |
+| `v0.17.0-turbo.10` | 2026-12-09 | 2,395.4 | 2.01× (0.17.0) | Same-host reference control (`428dd30a`) on Linux x86-64 (`100.9%` vs Node `--jitless`, micro56 `34.95 ns/op`, JetStream-17 `127.18 ms`) |
+| `v0.17.0-turbo.11` | 2026-12-09 | 2,425.6 | 2.03× (0.17.0) | Default build on Linux x86-64 (`6508eeea`, `+2.13%` vs Node `--jitless`, micro56 `35.25 ns/op`, JetStream-17 `124.74 ms` [`-1.92%` vs t.10]); Native npm100 `31.34 ms` (`1.40×` NG) |

@@ -110,13 +110,34 @@ void js_property_ic_binding_invalidate(JSRuntime *rt, JSObject *holder)
     }
 }
 
+void js_property_ic_binding_invalidate_all(JSRuntime *rt)
+{
+    JSPropertyIC *ic;
+    uint32_t i;
+    if (!rt)
+        return;
+    for (ic = rt->property_ic_list; ic; ic = ic->next) {
+        ic->binding_realm = NULL;
+        for (i = 0; i < ic->map_count; ++i)
+            if ((uintptr_t)ic->map[i] & 3)
+                ic->map[i] = NULL;
+    }
+}
+
 void js_property_ic_free_mega(JSRuntime *rt)
 {
+    size_t i;
     if (!rt)
         return;
     if (rt->property_ic_mega_cache) {
         js_free_rt(rt, rt->property_ic_mega_cache);
         rt->property_ic_mega_cache = NULL;
+    }
+    for (i = 0; i < sizeof(rt->fast_cache_slots) / sizeof(rt->fast_cache_slots[0]); i++) {
+        if (rt->fast_cache_slots[i]) {
+            js_free_rt(rt, rt->fast_cache_slots[i]);
+            rt->fast_cache_slots[i] = NULL;
+        }
     }
     js_property_ic_bump_mega_epoch(rt);
 }
